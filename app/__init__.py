@@ -1,0 +1,1 @@
+"""MedSupply AI application package."""

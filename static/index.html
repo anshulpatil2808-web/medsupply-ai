@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MedSupply AI — Medicine Supply Intelligence</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+    crossorigin="anonymous"
+  >
+  <script
+    src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.js"
+    integrity="sha384-zYPBGXwO4633CABX/5Spf6emCKUJCfoOkhOMYyxMsatqQZPnDblmmOewfjsIVWCM"
+    crossorigin="anonymous"
+    defer
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+    crossorigin="anonymous"
+    defer
+  ></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div>
+        <h1>MedSupply AI</h1>
+        <p class="subtitle">Medicine Supply Intelligence, Stockout &amp; Expiry Optimization</p>
+      </div>
+      <div class="header-meta">
+        <span class="sim-badge ai-pill-rules" id="ai-status-indicator" title="Checking AI backend status...">AI: rule-based fallback</span>
+        <span class="sim-badge" aria-label="Data source notice">
+          <span aria-hidden="true">[i]</span>
+          <span>Simulated data</span>
+        </span>
+      </div>
+    </div>
+
+    <nav class="tab-nav" aria-label="Dashboard sections">
+      <div class="container">
+        <div class="tablist" role="tablist" aria-label="MedSupply AI views">
+          <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" tabindex="0" class="tab-btn">Overview</button>
+          <button type="button" role="tab" id="tab-stockouts" aria-selected="false" aria-controls="panel-stockouts" tabindex="-1" class="tab-btn">Stockouts</button>
+          <button type="button" role="tab" id="tab-expiry" aria-selected="false" aria-controls="panel-expiry" tabindex="-1" class="tab-btn">Expiry</button>
+          <button type="button" role="tab" id="tab-redistribution" aria-selected="false" aria-controls="panel-redistribution" tabindex="-1" class="tab-btn">Redistribution</button>
+          <button type="button" role="tab" id="tab-procurement" aria-selected="false" aria-controls="panel-procurement" tabindex="-1" class="tab-btn">Procurement</button>
+          <button type="button" role="tab" id="tab-what-if" aria-selected="false" aria-controls="panel-what-if" tabindex="-1" class="tab-btn">What-If Simulator</button>
+          <button type="button" role="tab" id="tab-ask-ai" aria-selected="false" aria-controls="panel-ask-ai" tabindex="-1" class="tab-btn">Ask AI</button>
+        </div>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content" class="container main-wrap" tabindex="-1">
+    <div id="live-status" class="status-banner" aria-live="polite" aria-atomic="true">Loading MedSupply AI data...</div>
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <!-- 1. OVERVIEW PANEL -->
+    <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
+      <h2>Supply Network Overview</h2>
+
+      <div class="kpi-grid">
+        <article class="kpi-card">
+          <h3 title="Facility-medicine pairs projected to run out within 7 days or supplier lead time.">Critical stockout predictions</h3>
+          <p class="kpi-value" id="kpi-critical">--</p>
+          <p class="kpi-sub" id="kpi-warning">Warning: --</p>
+          <p class="kpi-desc">Pairs depleting within 7d or lead time</p>
+        </article>
+        <article class="kpi-card">
+          <h3>Units at Expiry Risk</h3>
+          <p class="kpi-value" id="kpi-expiry-units">--</p>
+          <p class="kpi-sub" id="kpi-expiry-batches">High-risk batches: --</p>
+        </article>
+        <article class="kpi-card">
+          <h3>Waste Value Avoidable</h3>
+          <p class="kpi-value" id="kpi-avoidable-value">--</p>
+          <p class="kpi-sub" id="kpi-total-waste">Total projected waste: --</p>
+        </article>
+        <article class="kpi-card">
+          <h3>Pending Transfers</h3>
+          <p class="kpi-value" id="kpi-pending-transfers">--</p>
+          <p class="kpi-sub" id="kpi-proc-orders">Fallback POs: --</p>
+        </article>
+      </div>
+
+      <article class="panel" id="briefing-panel" aria-labelledby="briefing-heading">
+        <div class="panel-header">
+          <div>
+            <h3 id="briefing-heading" title="Critical composite risk scores combine stockout urgency (50%), demand volatility (25%), and expiry/lead-time risk (25%).">Daily AI Briefing for District Pharmacist</h3>
+            <p class="muted-text" id="briefing-headline">Loading daily briefing...</p>
+            <p class="kpi-desc">Counts reflect 0–100 composite risk scores (urgency + volatility + expiry), which can differ from critical stockout predictions above.</p>
+          </div>
+          <div class="badge-row">
+            <span class="source-pill" id="briefing-source-badge" hidden>Source</span>
+            <span class="meta-pill" id="briefing-cached-badge" hidden>Cached</span>
+            <button type="button" id="refresh-briefing-btn" class="btn btn-secondary btn-sm">Refresh Briefing</button>
+          </div>
+        </div>
+        <div id="briefing-body" aria-live="polite">
+          <ul id="briefing-bullets"></ul>
+          <details id="briefing-facts-details" class="facts-details" hidden>
+            <summary>Facts used</summary>
+            <pre id="briefing-facts-pre" class="facts-pre"></pre>
+          </details>
+        </div>
+      </article>
+
+      <article class="panel brief-card" aria-labelledby="brief-heading">
+        <div class="panel-header">
+          <div>
+            <h3 id="brief-heading">Brief Spotlight: Facilities A, B &amp; C (Medicines X, Y, Z)</h3>
+            <p class="muted-text">
+              Mapped SKUs: X = Amoxicillin 500mg (MED-AMOX), Y = ORS Sachets (MED-ORS), Z = Artemether-Lumefantrine (MED-ARTL)
+            </p>
+          </div>
+          <button type="button" id="run-brief-analysis-btn" class="btn btn-primary">
+            Run AI analysis
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Current on-hand stock across Brief Facilities A, B, and C</caption>
+            <thead>
+              <tr>
+                <th scope="col">Brief SKU</th>
+                <th scope="col">Medicine</th>
+                <th scope="col">Facility A</th>
+                <th scope="col">Facility B</th>
+                <th scope="col">Facility C</th>
+              </tr>
+            </thead>
+            <tbody id="brief-matrix-body"></tbody>
+          </table>
+        </div>
+
+        <div id="brief-walkthrough" class="walkthrough-box" aria-live="polite" hidden>
+          <h4>AI Walkthrough: Facility A — Amoxicillin 500mg (Medicine X)</h4>
+          <p id="walkthrough-status" class="muted-text"></p>
+          <ol class="walkthrough-steps">
+            <li>
+              <strong>Stockout Prediction:</strong>
+              <span id="wt-step-prediction">Pending...</span>
+            </li>
+            <li>
+              <strong>Expiry Risk (Donor Facility B):</strong>
+              <span id="wt-step-expiry">Pending...</span>
+            </li>
+            <li>
+              <strong>Transfer Proposal:</strong>
+              <span id="wt-step-transfer">Pending...</span>
+            </li>
+            <li>
+              <strong>Grounded Explanation:</strong>
+              <span id="wt-step-explain">Pending...</span>
+              <span id="wt-source-badge" class="source-pill" hidden></span>
+            </li>
+          </ol>
+          <details id="wt-facts-details" class="facts-details" hidden>
+            <summary>Facts used in explanation</summary>
+            <pre id="wt-facts-pre" class="facts-pre"></pre>
+          </details>
+        </div>
+      </article>
+
+      <article class="panel" aria-labelledby="heatmap-heading">
+        <div class="panel-header">
+          <h3 id="heatmap-heading">Facility &times; Medicine Composite Risk Heatmap (0&ndash;100)</h3>
+          <p class="muted-text">Select any cell to inspect its forecast chart.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table heatmap-table" id="risk-heatmap-table">
+            <caption>Composite supply risk scores across all 6 facilities and 12 medicines</caption>
+            <thead id="heatmap-head"></thead>
+            <tbody id="heatmap-body"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel" aria-labelledby="map-heading">
+        <div class="panel-header">
+          <div>
+            <h3 id="map-heading">Supply Network Map &amp; Proposed Transfers</h3>
+            <p class="muted-text">Facilities coloured and labelled by peak risk; arrows indicate proposed inter-facility transfers.</p>
+          </div>
+          <button type="button" id="toggle-map-list-btn" class="btn btn-secondary btn-sm" aria-pressed="false">
+            Show Text List
+          </button>
+        </div>
+        <div class="map-legend" aria-label="Map risk legend">
+          <span class="badge lvl-CRITICAL"><span aria-hidden="true">[!]</span><span>CRIT</span></span>
+          <span class="badge lvl-HIGH"><span aria-hidden="true">[▲]</span><span>HIGH</span></span>
+          <span class="badge lvl-MEDIUM"><span aria-hidden="true">[●]</span><span>MED</span></span>
+          <span class="badge lvl-LOW"><span aria-hidden="true">[✓]</span><span>LOW</span></span>
+          <span class="meta-pill">→ Proposed Transfer</span>
+        </div>
+        <div
+          id="network-map"
+          class="map-box"
+          role="region"
+          aria-label="Interactive OpenStreetMap view of facilities by risk and proposed transfer arrows"
+        ></div>
+        <div id="map-sr-alternative" class="sr-only">
+          <h4>Facility Risk Map List Alternative</h4>
+          <ul id="map-sr-facilities"></ul>
+          <h4>Proposed Transfer Routes List Alternative</h4>
+          <ul id="map-sr-transfers"></ul>
+        </div>
+      </article>
+    </section>
+
+    <!-- 2. STOCKOUTS PANEL -->
+    <section id="panel-stockouts" role="tabpanel" aria-labelledby="tab-stockouts" class="tab-panel" hidden>
+      <h2>Stockout Predictions &amp; Demand Forecast</h2>
+
+      <article class="panel" aria-labelledby="stockout-chart-heading">
+        <div class="panel-header">
+          <h3 id="stockout-chart-heading">Per-Item History, 30-Day Forecast &amp; 80% Interval</h3>
+          <div class="inline-controls">
+            <div class="field-group">
+              <label for="stockout-facility-select">Facility</label>
+              <select id="stockout-facility-select"></select>
+            </div>
+            <div class="field-group">
+              <label for="stockout-medicine-select">Medicine</label>
+              <select id="stockout-medicine-select"></select>
+            </div>
+          </div>
+        </div>
+
+        <div id="stockout-detail-summary" class="detail-strip" aria-live="polite">Loading item forecast...</div>
+
+        <div class="chart-container">
+          <canvas
+            id="stockout-chart"
+            role="img"
+            aria-label="Line chart of historical consumption, 30-day forecast, 80 percent prediction band, and projected stockout line"
+          ></canvas>
+        </div>
+
+        <!-- Visually-hidden accessible data table alternative for screen readers -->
+        <table class="sr-only" id="stockout-chart-sr-table">
+          <caption>Daily historical consumption and 30-day forecast with 80% prediction interval</caption>
+          <thead>
+            <tr>
+              <th scope="col">Date</th>
+              <th scope="col">Series Type</th>
+              <th scope="col">Value</th>
+              <th scope="col">Lower 80%</th>
+              <th scope="col">Upper 80%</th>
+            </tr>
+          </thead>
+          <tbody id="stockout-chart-sr-body"></tbody>
+        </table>
+      </article>
+
+      <article class="panel" aria-labelledby="stockout-table-heading">
+        <div class="panel-header">
+          <h3 id="stockout-table-heading">All Facility &times; Medicine Stockout Predictions</h3>
+          <span class="muted-text" id="stockout-count-label">0 pairs</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Sortable stockout urgency table across all facility-medicine pairs</caption>
+            <thead>
+              <tr>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="facility_name">Facility</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="medicine_name">Medicine</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="stock_on_hand">On Hand</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="in_transit_qty">In Transit</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="avg_daily_forecast">Daily Forecast</button></th>
+                <th scope="col" aria-sort="ascending"><button type="button" class="sort-btn" data-sort-key="days_to_stockout">Days to Stockout</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="probability_within_lead_time">Lead-Time Risk</button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="status">Status</button></th>
+                <th scope="col">Chart</th>
+              </tr>
+            </thead>
+            <tbody id="stockouts-table-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 3. EXPIRY PANEL -->
+    <section id="panel-expiry" role="tabpanel" aria-labelledby="tab-expiry" class="tab-panel" hidden>
+      <h2>FEFO Batch Expiry Risk</h2>
+
+      <div class="kpi-grid" id="expiry-summary-strip">
+        <article class="kpi-card">
+          <h3>Batches Evaluated</h3>
+          <p class="kpi-value" id="exp-total-batches">--</p>
+        </article>
+        <article class="kpi-card">
+          <h3>High-Risk Batches</h3>
+          <p class="kpi-value" id="exp-high-count">--</p>
+        </article>
+        <article class="kpi-card">
+          <h3>Total Waste Value</h3>
+          <p class="kpi-value" id="exp-total-value">--</p>
+        </article>
+        <article class="kpi-card">
+          <h3>Avoidable Waste Value</h3>
+          <p class="kpi-value" id="exp-avoidable-value">--</p>
+        </article>
+      </div>
+
+      <article class="panel" aria-labelledby="expiry-table-heading">
+        <h3 id="expiry-table-heading">Batch Expiry Exposure &amp; Mitigation Actions</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Inventory batches sorted by projected waste value</caption>
+            <thead>
+              <tr>
+                <th scope="col">Batch ID</th>
+                <th scope="col">Facility</th>
+                <th scope="col">Medicine</th>
+                <th scope="col">Qty</th>
+                <th scope="col">Days to Expiry</th>
+                <th scope="col">Projected Waste</th>
+                <th scope="col">Waste Value</th>
+                <th scope="col">Risk Level</th>
+                <th scope="col">Recommended Action</th>
+              </tr>
+            </thead>
+            <tbody id="expiry-table-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 4. REDISTRIBUTION PANEL -->
+    <section id="panel-redistribution" role="tabpanel" aria-labelledby="tab-redistribution" class="tab-panel" hidden>
+      <h2>Inter-Facility Redistribution Proposals</h2>
+
+      <div id="proposals-grid" class="proposal-grid" aria-live="polite"></div>
+
+      <article class="panel" aria-labelledby="audit-heading">
+        <h3 id="audit-heading">Decision Audit Log</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Audit trail of approved and rejected redistribution proposals</caption>
+            <thead>
+              <tr>
+                <th scope="col">Timestamp</th>
+                <th scope="col">Proposal ID</th>
+                <th scope="col">Action</th>
+                <th scope="col">Approver</th>
+                <th scope="col">Reason</th>
+                <th scope="col">Details</th>
+              </tr>
+            </thead>
+            <tbody id="audit-log-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 5. PROCUREMENT PANEL -->
+    <section id="panel-procurement" role="tabpanel" aria-labelledby="tab-procurement" class="tab-panel" hidden>
+      <div class="panel-header">
+        <h2>Fallback Procurement Recommendations</h2>
+        <a
+          href="/api/procurement/purchase-order.csv"
+          download="purchase-order.csv"
+          class="btn btn-primary"
+          id="download-po-csv-btn"
+        >
+          Download purchase order CSV
+        </a>
+      </div>
+
+      <article class="panel" aria-labelledby="proc-recs-heading">
+        <h3 id="proc-recs-heading">Facility-Level Replenishment Orders</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Recommended supplier orders where redistribution cannot cover need</caption>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Facility</th>
+                <th scope="col">Medicine</th>
+                <th scope="col">Supplier</th>
+                <th scope="col">On Hand</th>
+                <th scope="col">Safety / ROP</th>
+                <th scope="col">Order Qty</th>
+                <th scope="col">Est. Cost (INR)</th>
+                <th scope="col">Order By</th>
+                <th scope="col">Priority</th>
+              </tr>
+            </thead>
+            <tbody id="procurement-table-body"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel" aria-labelledby="consol-po-heading">
+        <h3 id="consol-po-heading">Consolidated Supplier Purchase Orders</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Purchase orders consolidated per supplier and medicine</caption>
+            <thead>
+              <tr>
+                <th scope="col">PO Reference</th>
+                <th scope="col">Supplier</th>
+                <th scope="col">Medicine</th>
+                <th scope="col">Total Qty</th>
+                <th scope="col">Total Cost (INR)</th>
+                <th scope="col">Earliest Order By</th>
+                <th scope="col">Priority</th>
+              </tr>
+            </thead>
+            <tbody id="consolidated-po-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 6. WHAT-IF SIMULATOR PANEL -->
+    <section id="panel-what-if" role="tabpanel" aria-labelledby="tab-what-if" class="tab-panel" hidden>
+      <h2>What-If Supply Scenario Simulator</h2>
+
+      <div class="two-col-grid">
+        <article class="panel">
+          <h3>Scenario Parameters</h3>
+          <form id="what-if-form" class="stacked-form">
+            <div class="field-group">
+              <label for="sim-facility">Facility</label>
+              <select id="sim-facility" required></select>
+            </div>
+            <div class="field-group">
+              <label for="sim-medicine">Medicine</label>
+              <select id="sim-medicine" required></select>
+            </div>
+            <div class="field-group">
+              <label for="sim-demand-pct">Demand Change (% from -80 to +300)</label>
+              <input id="sim-demand-pct" type="number" min="-80" max="300" step="5" value="50" required>
+            </div>
+            <div class="field-group">
+              <label for="sim-delay-days">Supplier Delay (Additional Days, 0 to 30)</label>
+              <input id="sim-delay-days" type="number" min="0" max="30" step="1" value="3" required>
+            </div>
+            <button type="submit" class="btn btn-primary" id="run-what-if-btn">Run What-If Simulation</button>
+          </form>
+        </article>
+
+        <article class="panel" aria-labelledby="what-if-results-heading">
+          <h3 id="what-if-results-heading">Simulated Impact Diff</h3>
+          <div id="what-if-results" aria-live="polite">
+            <p id="what-if-summary" class="muted-text">Choose parameters and run a simulation to inspect stockout, transfer, and procurement diffs.</p>
+            <div id="what-if-diff-wrap" hidden>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <caption>Baseline vs simulated stockout, transfer, and procurement metrics</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Metric</th>
+                      <th scope="col">Baseline</th>
+                      <th scope="col">Simulated</th>
+                      <th scope="col">Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody id="what-if-diff-body"></tbody>
+                </table>
+              </div>
+              <h4>Transfer Plan Changes</h4>
+              <ul id="what-if-transfer-diffs"></ul>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 7. ASK AI PANEL -->
+    <section id="panel-ask-ai" role="tabpanel" aria-labelledby="tab-ask-ai" class="tab-panel" hidden>
+      <h2>Ask Supply Chain Analyst AI</h2>
+
+      <div class="two-col-grid">
+        <article class="panel">
+          <h3>Ask a Network Question</h3>
+          <form id="ask-ai-form" class="stacked-form">
+            <div class="field-group">
+              <label for="ai-question-input">Question (3 to 500 characters)</label>
+              <textarea
+                id="ai-question-input"
+                name="question"
+                rows="4"
+                minlength="3"
+                maxlength="500"
+                required
+                placeholder="e.g., Which facilities have critical stockouts and which transfers prevent waste?"
+              ></textarea>
+              <p class="muted-text" id="question-char-count">0 / 500 characters</p>
+            </div>
+            <button type="submit" class="btn btn-primary" id="ask-ai-submit-btn">Ask AI</button>
+          </form>
+
+          <hr class="divider">
+
+          <h3>Or Explain a Specific Facility &times; Medicine</h3>
+          <form id="explain-pair-form" class="stacked-form">
+            <div class="field-group">
+              <label for="ai-facility-select">Facility</label>
+              <select id="ai-facility-select"></select>
+            </div>
+            <div class="field-group">
+              <label for="ai-medicine-select">Medicine</label>
+              <select id="ai-medicine-select"></select>
+            </div>
+            <button type="submit" class="btn btn-secondary" id="explain-pair-btn">Explain Item Risk</button>
+          </form>
+        </article>
+
+        <article class="panel" aria-labelledby="ai-answer-heading">
+          <div class="panel-header">
+            <h3 id="ai-answer-heading">Analyst Response</h3>
+            <div class="badge-row">
+              <span class="source-pill" id="ai-source-badge" hidden>Source</span>
+              <span class="meta-pill" id="ai-cached-badge" hidden>Cached</span>
+            </div>
+          </div>
+
+          <div id="ai-answer-panel" aria-live="polite">
+            <p id="ai-answer-summary" class="muted-text">Submit a question or select a facility-medicine pair to view a grounded explanation.</p>
+            <div id="ai-answer-body" hidden>
+              <h4>Why Shortage / Risk May Occur</h4>
+              <ul id="ai-why-list"></ul>
+
+              <h4>Affected Facilities</h4>
+              <ul id="ai-facilities-list"></ul>
+
+              <h4>Recommended Actions</h4>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <caption>Recommended actions, expected impact, and owners</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Action</th>
+                      <th scope="col">Expected Impact</th>
+                      <th scope="col">Owner</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ai-actions-body"></tbody>
+                </table>
+              </div>
+
+              <p class="muted-text" id="ai-confidence-caveats"></p>
+
+              <details id="ai-facts-details" class="facts-details">
+                <summary>Facts used</summary>
+                <pre id="ai-facts-pre" class="facts-pre"></pre>
+              </details>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="decision-dialog" class="decision-dialog" aria-labelledby="dialog-title">
+    <form id="decision-form" method="dialog" class="stacked-form">
+      <h3 id="dialog-title">Review Transfer Proposal</h3>
+      <p id="dialog-subtitle" class="muted-text"></p>
+      <div class="field-group">
+        <label for="decision-approver">Approver Name</label>
+        <input id="decision-approver" type="text" minlength="2" maxlength="100" required placeholder="e.g., Dr. Priya Rao">
+      </div>
+      <div class="field-group">
+        <label for="decision-reason">Reason</label>
+        <textarea id="decision-reason" rows="3" minlength="3" maxlength="400" required placeholder="Enter clinical or operational justification"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="decision-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="submit" id="decision-confirm-btn" class="btn btn-primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>MedSupply AI — Simulated healthcare supply data only. Deterministic fallback works without a Gemini API key.</p>
+    </div>
+  </footer>
+</body>
+</html>
