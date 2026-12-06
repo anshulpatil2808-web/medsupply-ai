@@ -44,8 +44,16 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         assert 'id="briefing-panel"' in html
         assert 'id="briefing-bullets"' in html
         assert 'id="ai-status-indicator"' in html
+        assert 'id="theme-toggle-btn"' in html
+        assert 'id="app-sidebar"' in html
+        assert 'id="pair-drawer"' in html
+        assert 'id="impact-days-prevented"' in html
+        assert 'id="ai-chat-thread"' in html
+        assert "suggestion-chip" in html
         assert "Critical stockout predictions" in html
         assert "<strong>1. " not in html
+        assert "<style" not in html.lower()
+        assert 'style="' not in html.lower()
         assert "tile.openstreetmap.org" in html_resp.headers["content-security-policy"]
         for tab_name in (
             "Overview",
@@ -60,6 +68,12 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         assert client.get("/static/styles.css").status_code == 200
         assert client.get("/static/app.js").status_code == 200
 
+        static_total_bytes = sum(
+            (ROOT_DIR / "static" / name).stat().st_size
+            for name in ("index.html", "styles.css", "app.js")
+        )
+        assert static_total_bytes < 300 * 1024
+
 
 def test_frontend_js_has_no_unsafe_dom_sinks() -> None:
     """Verify static/app.js never uses innerHTML, insertAdjacentHTML, or eval."""
@@ -73,3 +87,6 @@ def test_frontend_js_has_no_unsafe_dom_sinks() -> None:
     assert "fmtInr" in js_text
     assert "Forecast error (WAPE)" in js_text
     assert 'MEDIUM: "MED"' in js_text
+
+    static_bytes = sum(p.stat().st_size for p in (ROOT_DIR / "static").iterdir() if p.is_file())
+    assert static_bytes < 300 * 1024

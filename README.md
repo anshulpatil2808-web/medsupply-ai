@@ -113,7 +113,7 @@ Step-by-step live trace for **Medicine X (`MED-AMOX`)**:
 ## 7. Tech Stack & Google Services Used
 
 - **Backend**: Python 3.11 (container target), FastAPI, Pydantic v2, NumPy, pandas, `slowapi`, `python-dotenv`, `uvicorn`
-- **Frontend**: Plain HTML5, CSS3, Vanilla JS, Chart.js 4.4.7 (CDN with SRI hash, zero build step)
+- **Frontend**: Plain HTML5, CSS3 (custom design system tokens, collapsible sidebar, dark/light theme toggle), Vanilla JS, Chart.js 4.4.7 & Leaflet 1.9.4 (CDN with SRI hashes, zero build step, `< 160 KB` total static assets)
 - **Testing**: `pytest`, `pytest-cov`, `httpx`
 - **Google Services**:
   - **Google Gemini API (`google-genai` SDK)**: Structured, grounded supply-chain explanations (`gemini-2.5-flash`)
@@ -203,3 +203,15 @@ gcloud run deploy medsupply-ai --source . --region asia-south1 --allow-unauthent
 - Persist batch ledgers, approvals, and audit trails to Cloud SQL / Firestore.
 - Integrate live ERP / eLMIS webhooks and cold-chain IoT temperature telemetry.
 - Multi-echelon vehicle routing with split-lot cold-pack scheduling and supplier EDI automation.
+
+---
+
+## 14. Screenshots
+
+To keep the Git repository lightweight (`< 10 MB`) and clean, binary screenshots are excluded from version control. Store local capture PNGs in `docs/screenshots/` (git-ignored or external links for submission):
+
+- `docs/screenshots/overview-dark-1440.png` — Desktop Overview (`1440px`, dark theme): hero strip, KPI sparklines, platform impact card, Brief A/B/C 5-step stepper, Daily AI Briefing, risk heatmap with side drawer, and Leaflet supply network map.
+- `docs/screenshots/overview-light-1440.png` — Desktop Overview (`1440px`, light theme toggle active).
+- `docs/screenshots/stockouts-chart.png` — Per-item historical demand, 30-day Holt-Winters forecast with 80% interval band, Today marker, and Stockout marker.
+- `docs/screenshots/redistribution-askai.png` — Inter-facility transfer cards with impact chips + Ask AI chat bubbles and suggestion chips.
+- `docs/screenshots/mobile-360.png` — Mobile (`360px`) stacked card layout and slide-over navigation drawer with zero horizontal scroll.
