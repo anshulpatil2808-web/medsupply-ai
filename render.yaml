@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: medsupply-ai
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: GEMINI_MODEL
+        value: "gemini-2.5-flash"
+      - key: SIMULATION_SEED
+        value: "42"
+      - key: AI_RATE_LIMIT
+        value: "20/minute"
