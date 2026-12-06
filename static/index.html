@@ -109,6 +109,26 @@
     <symbol id="icon-close" viewBox="0 0 24 24">
       <path d="M18 6L6 18M6 6l12 12"></path>
     </symbol>
+    <symbol id="icon-med-cross" viewBox="0 0 24 24">
+      <path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6V3z"></path>
+    </symbol>
+    <symbol id="icon-capsule" viewBox="0 0 24 24">
+      <path d="M10.5 20.5a4.95 4.95 0 0 1-7-7l10-10a4.95 4.95 0 0 1 7 7l-10 10z"></path>
+      <path d="M8.5 8.5l7 7"></path>
+    </symbol>
+    <symbol id="icon-snowflake" viewBox="0 0 24 24">
+      <path d="M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07L19.07 4.93"></path>
+    </symbol>
+    <symbol id="icon-pulse" viewBox="0 0 24 24">
+      <path d="M3 12h4l3-7 4 14 3-7h4"></path>
+    </symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"></circle>
+      <path d="M12 16v-4M12 8h.01"></path>
+    </symbol>
+    <symbol id="icon-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14M13 6l6 6-6 6"></path>
+    </symbol>
   </svg>
 
   <div class="app-shell" id="app-shell">
@@ -118,10 +138,12 @@
     <aside class="sidebar" id="app-sidebar" aria-label="Primary navigation">
       <div class="sidebar-brand">
         <div class="brand-mark">
-          <span class="brand-icon-wrap" aria-hidden="true">M</span>
+          <span class="brand-icon-wrap" aria-hidden="true">
+            <svg class="icon icon-lg"><use href="#icon-med-cross"></use></svg>
+          </span>
           <div class="brand-text">
             <span class="brand-title">MedSupply AI</span>
-            <span class="brand-sub">District Pharmacy Ops</span>
+            <span class="brand-sub">Clinical Pharmacy Ops</span>
           </div>
         </div>
         <button
@@ -165,11 +187,16 @@
             <svg class="icon" aria-hidden="true"><use href="#icon-ai"></use></svg>
             <span class="tab-label">Ask AI</span>
           </button>
+          <hr class="sidebar-nav-divider">
+          <button type="button" role="tab" id="tab-about" aria-selected="false" aria-controls="panel-about" tabindex="-1" class="tab-btn">
+            <svg class="icon" aria-hidden="true"><use href="#icon-info"></use></svg>
+            <span class="tab-label">About &amp; Formulary</span>
+          </button>
         </div>
       </nav>
 
       <div class="sidebar-footer-note">
-        Human-in-the-loop approval required for all stock transfers.
+        Human-in-the-loop approval required for all stock transfers. Built by Anshul Patil.
       </div>
     </aside>
 
@@ -194,6 +221,7 @@
         </div>
 
         <div class="header-meta">
+          <span class="header-pill" id="active-view-pill" aria-label="Current section">View: Overview</span>
           <span class="header-pill ai-pill-rules" id="ai-status-indicator" title="Checking AI backend status...">Rule-based fallback</span>
           <span class="header-pill" id="last-updated-badge">Updated --</span>
           <span class="header-pill" aria-label="Data source notice">Simulated data</span>
@@ -220,12 +248,29 @@
 
         <!-- 1. OVERVIEW PANEL -->
         <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
-          <h2>Supply Network Overview</h2>
+          <div class="section-header-bar">
+            <h2>Supply Network Overview</h2>
+          </div>
+
+          <div class="quick-jump-bar" aria-label="Quick navigation across sections">
+            <span class="quick-jump-label">Jump to:</span>
+            <button type="button" class="quick-jump-btn" data-jump-target="briefing-panel">Daily Briefing</button>
+            <button type="button" class="quick-jump-btn" data-jump-target="brief-spotlight-card">A/B/C Spotlight</button>
+            <button type="button" class="quick-jump-btn" data-jump-target="heatmap-card">Risk Heatmap</button>
+            <button type="button" class="quick-jump-btn" data-jump-target="map-card">Network Map</button>
+            <button type="button" class="quick-jump-btn" data-jump-tab="tab-ask-ai">Ask AI →</button>
+            <button type="button" class="quick-jump-btn" data-jump-tab="tab-about">Formulary &amp; About →</button>
+          </div>
 
           <div class="hero-strip">
-            <p class="hero-problem">
-              <strong>Operational Challenge:</strong> Clinics run out of essential medicines while nearby CHCs hold near-expiry stock of those same SKUs — MedSupply AI predicts shortages early, redirects expiring surplus safely, and grounds every recommendation in verified ledger facts.
-            </p>
+            <div class="hero-copy">
+              <span class="hero-badge-icon" aria-hidden="true">
+                <svg class="icon icon-lg"><use href="#icon-pulse"></use></svg>
+              </span>
+              <p class="hero-problem">
+                <strong>Clinical Pharmacy Supply Challenge:</strong> Rural clinics run dry on essential antibiotics, ORS, and cold-chain insulin while neighbouring hubs let batches expire unused — MedSupply AI forecasts depletion early, routes FEFO surplus first, and explains every action with verified numbers.
+              </p>
+            </div>
           </div>
 
           <div class="kpi-grid">
@@ -242,6 +287,10 @@
               <div class="sparkline-wrap">
                 <canvas id="spark-critical" aria-hidden="true"></canvas>
               </div>
+              <button type="button" class="kpi-action-link" data-jump-tab="tab-stockouts">
+                <span>Inspect forecasts</span>
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>
+              </button>
             </article>
 
             <article class="kpi-card">
@@ -257,6 +306,10 @@
               <div class="sparkline-wrap">
                 <canvas id="spark-expiry" aria-hidden="true"></canvas>
               </div>
+              <button type="button" class="kpi-action-link" data-jump-tab="tab-expiry">
+                <span>Review expiring lots</span>
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>
+              </button>
             </article>
 
             <article class="kpi-card">
@@ -272,6 +325,10 @@
               <div class="sparkline-wrap">
                 <canvas id="spark-waste" aria-hidden="true"></canvas>
               </div>
+              <button type="button" class="kpi-action-link" data-jump-tab="tab-expiry">
+                <span>Mitigate waste</span>
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>
+              </button>
             </article>
 
             <article class="kpi-card">
@@ -287,6 +344,10 @@
               <div class="sparkline-wrap">
                 <canvas id="spark-transfers" aria-hidden="true"></canvas>
               </div>
+              <button type="button" class="kpi-action-link" data-jump-tab="tab-redistribution">
+                <span>Review &amp; approve</span>
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>
+              </button>
             </article>
           </div>
 
@@ -357,7 +418,7 @@
           </article>
 
           <!-- BRIEF SPOTLIGHT (A/B/C) CENTREPIECE -->
-          <article class="panel brief-card" aria-labelledby="brief-heading">
+          <article class="panel brief-card" id="brief-spotlight-card" aria-labelledby="brief-heading">
             <div class="panel-header">
               <div>
                 <h3 id="brief-heading">Brief Spotlight: Facilities A, B &amp; C (Medicines X, Y, Z)</h3>
@@ -435,11 +496,17 @@
           </article>
 
           <!-- HEATMAP -->
-          <article class="panel" aria-labelledby="heatmap-heading">
+          <article class="panel" id="heatmap-card" aria-labelledby="heatmap-heading">
             <div class="panel-header">
               <div>
                 <h3 id="heatmap-heading">Facility &times; Medicine Composite Risk Heatmap (0&ndash;100)</h3>
                 <p class="muted-text">Hover or focus for drivers; click any cell to open its live forecast &amp; AI drawer.</p>
+              </div>
+              <div class="map-legend" aria-label="Heatmap risk bands">
+                <span class="badge lvl-CRITICAL">CRIT 70–100</span>
+                <span class="badge lvl-HIGH">HIGH 50–69</span>
+                <span class="badge lvl-MEDIUM">MED 30–49</span>
+                <span class="badge lvl-LOW">LOW 0–29</span>
               </div>
             </div>
             <div class="table-wrap">
@@ -452,7 +519,7 @@
           </article>
 
           <!-- NETWORK MAP -->
-          <article class="panel" aria-labelledby="map-heading">
+          <article class="panel" id="map-card" aria-labelledby="map-heading">
             <div class="panel-header">
               <div>
                 <h3 id="map-heading">Supply Network Map &amp; Proposed Transfers</h3>
@@ -957,10 +1024,127 @@
             </article>
           </div>
         </section>
+
+        <!-- 8. ABOUT & ESSENTIAL MEDICINES FORMULARY PANEL -->
+        <section id="panel-about" role="tabpanel" aria-labelledby="tab-about" class="tab-panel" hidden>
+          <h2>About MedSupply AI &amp; Essential Medicines Formulary</h2>
+
+          <article class="panel about-creator-card" aria-labelledby="creator-heading">
+            <div class="creator-avatar" aria-hidden="true">AP</div>
+            <div class="creator-info">
+              <p class="creator-role">Creator &amp; Lead Developer</p>
+              <h3 id="creator-heading">Anshul Patil</h3>
+              <p class="muted-text">
+                Designed and engineered <strong>MedSupply AI</strong> to solve last-mile medicine shortages and expiry waste across regional district hospitals, CHCs, and rural PHCs — pairing quantitative forecasting and FEFO inventory math with strictly grounded Gemini explanations and human-in-the-loop approval governance.
+              </p>
+              <div class="walkthrough-actions">
+                <a
+                  href="https://github.com/anshulpatil2808-web/medsupply-ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary btn-sm"
+                >
+                  GitHub Repository (anshulpatil2808-web/medsupply-ai)
+                </a>
+                <button type="button" class="btn btn-secondary btn-sm" data-jump-tab="tab-overview">
+                  Back to Overview
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <div class="about-methods-grid">
+            <article class="method-card">
+              <h3>
+                <svg class="icon" aria-hidden="true"><use href="#icon-stockouts"></use></svg>
+                <span>Holt-Winters Demand &amp; Surge Forecasting</span>
+              </h3>
+              <p class="muted-text">Estimates normalized day-of-week indices, selects optimal smoothing parameters via trailing 28-day MAE grid search, provides 80% prediction bands, conservative floor stockout countdowns, and flags surges above mean + 3σ.</p>
+            </article>
+            <article class="method-card">
+              <h3>
+                <svg class="icon" aria-hidden="true"><use href="#icon-expiry"></use></svg>
+                <span>FEFO Lot Depletion &amp; Waste Prevention</span>
+              </h3>
+              <p class="muted-text">Simulates First-Expired-First-Out consumption batch by batch against daily demand and aligns mitigation recommendations (`TRANSFER`, `USE_FIRST`, `RETURN_TO_SUPPLIER`, `PLAN_DISPOSAL`) directly with ranked transfer proposals.</p>
+            </article>
+            <article class="method-card">
+              <h3>
+                <svg class="icon" aria-hidden="true"><use href="#icon-redistribution"></use></svg>
+                <span>Constraints-Aware Stock Redistribution</span>
+              </h3>
+              <p class="muted-text">Matches deficit clinics with surplus/expiring donors ranked by criticality, urgency, shortage days averted, and waste saved — enforcing donor safety stocks, `2–8°C` cold-chain transit (`<= 1d`), vehicle load limits, and pack sizes.</p>
+            </article>
+            <article class="method-card">
+              <h3>
+                <svg class="icon" aria-hidden="true"><use href="#icon-ai"></use></svg>
+                <span>Grounded Gemini AI &amp; Rule Fallback</span>
+              </h3>
+              <p class="muted-text">Invokes Google Gemini with strict Pydantic `response_schema`, numeric grounding verification against a SHA-256 fact sheet, prompt-injection defense, and full deterministic clinical fallback when no API key is set.</p>
+            </article>
+          </div>
+
+          <article class="panel" aria-labelledby="formulary-heading">
+            <div class="panel-header">
+              <div>
+                <div class="panel-title-row">
+                  <svg class="icon icon-lg" aria-hidden="true"><use href="#icon-capsule"></use></svg>
+                  <h3 id="formulary-heading">Tracked Essential Medicines Formulary (12 SKUs)</h3>
+                </div>
+                <p class="muted-text">Criticality classes: Class A (Vital emergency/lifesaving), Class B (Essential care), Class C (Supportive care).</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table responsive-stack-table">
+                <caption>Essential medicines tracked across the MedSupply AI pharmacy network</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">SKU ID</th>
+                    <th scope="col">Medicine</th>
+                    <th scope="col">Dosage Form</th>
+                    <th scope="col">Storage</th>
+                    <th scope="col">Criticality</th>
+                    <th scope="col">Pack Size</th>
+                    <th scope="col">Lead Time</th>
+                    <th scope="col">Unit Cost (INR)</th>
+                  </tr>
+                </thead>
+                <tbody id="about-medicines-body"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel" aria-labelledby="network-directory-heading">
+            <h3 id="network-directory-heading">Regional Healthcare Facility Directory (6 Sites)</h3>
+            <div class="table-wrap">
+              <table class="data-table responsive-stack-table">
+                <caption>District hospitals, CHCs, and rural PHCs in the supply network</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">ID</th>
+                    <th scope="col">Facility Name</th>
+                    <th scope="col">Tier</th>
+                    <th scope="col">City</th>
+                    <th scope="col">Cold-Chain</th>
+                    <th scope="col">Capacity (Units)</th>
+                  </tr>
+                </thead>
+                <tbody id="about-facilities-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
       </main>
 
       <footer class="site-footer">
-        <p>MedSupply AI — Simulated healthcare supply data only. Deterministic fallback works without a Gemini API key.</p>
+        <div class="footer-inner">
+          <p>Built by <strong>Anshul Patil</strong> · MedSupply AI — Simulated healthcare supply data only. Deterministic fallback works without a Gemini API key.</p>
+          <div class="footer-links">
+            <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="tab-about">About &amp; Formulary</button>
+            <a href="https://github.com/anshulpatil2808-web/medsupply-ai" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <button type="button" class="btn btn-secondary btn-sm" id="back-to-top-btn">Top ↑</button>
+          </div>
+        </div>
       </footer>
     </div>
   </div>

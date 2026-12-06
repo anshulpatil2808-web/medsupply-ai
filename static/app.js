@@ -350,11 +350,38 @@ function activateTab(tabButton, moveFocus = false) {
   }
   const labelSpan = tabButton.querySelector(".tab-label");
   const label = labelSpan ? labelSpan.textContent.trim() : tabButton.textContent.trim();
+  const activePill = document.getElementById("active-view-pill");
+  if (activePill) {
+    activePill.textContent = `View: ${label}`;
+  }
   setStatus(`Viewing ${label}.`);
 
   if (tabButton.id === "tab-overview" && appState.networkMap) {
     window.setTimeout(() => appState.networkMap.invalidateSize(), 120);
+  } else if (!moveFocus) {
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }
+}
+
+function makeMedicineCell(medicineId, medicineName, dataLabel = "Medicine") {
+  const td = document.createElement("td");
+  if (dataLabel) td.setAttribute("data-label", dataLabel);
+
+  const med = appState.medicines.find((m) => m.id === medicineId);
+  const nameSpan = document.createElement("span");
+  nameSpan.textContent = medicineName;
+  td.appendChild(nameSpan);
+
+  if (med && med.cold_chain) {
+    const gap = document.createTextNode(" ");
+    const pill = document.createElement("span");
+    pill.className = "med-pill med-pill-cold";
+    pill.textContent = "2–8°C";
+    pill.title = "Cold-chain controlled storage (2–8°C)";
+    td.appendChild(gap);
+    td.appendChild(pill);
+  }
+  return td;
 }
 
 function wireTabs() {
@@ -1174,7 +1201,7 @@ function renderStockoutsTable() {
   rows.forEach((item) => {
     const tr = document.createElement("tr");
     tr.appendChild(tdText(item.facility_name, "Facility"));
-    tr.appendChild(tdText(item.medicine_name, "Medicine"));
+    tr.appendChild(makeMedicineCell(item.medicine_id, item.medicine_name, "Medicine"));
     tr.appendChild(tdText(item.stock_on_hand, "On Hand"));
     tr.appendChild(tdText(item.in_transit_qty, "In Transit"));
     tr.appendChild(tdText(`${item.avg_daily_forecast}/day`, "Daily Forecast"));
@@ -1308,7 +1335,7 @@ function renderExpiryTab() {
     const tr = document.createElement("tr");
     tr.appendChild(tdText(r.batch_id, "Batch ID"));
     tr.appendChild(tdText(r.facility_name, "Facility"));
-    tr.appendChild(tdText(r.medicine_name, "Medicine"));
+    tr.appendChild(makeMedicineCell(r.medicine_id, r.medicine_name, "Medicine"));
     tr.appendChild(tdText(r.qty, "Qty"));
     tr.appendChild(tdText(`${r.days_to_expiry}d (${r.expiry_date})`, "Days to Expiry"));
     tr.appendChild(tdText(r.projected_waste_units, "Projected Waste"));
@@ -1523,7 +1550,7 @@ function renderProcurementTab() {
       const tr = document.createElement("tr");
       tr.appendChild(tdText(r.id, "ID"));
       tr.appendChild(tdText(r.facility_name, "Facility"));
-      tr.appendChild(tdText(r.medicine_name, "Medicine"));
+      tr.appendChild(makeMedicineCell(r.medicine_id, r.medicine_name, "Medicine"));
       tr.appendChild(tdText(r.supplier_name, "Supplier"));
       tr.appendChild(tdText(r.stock_on_hand, "On Hand"));
       tr.appendChild(tdText(`${r.safety_stock} / ${r.reorder_point}`, "Safety / ROP"));
@@ -1752,7 +1779,15 @@ async function loadDailyBriefing() {
     clearNode(listEl);
     data.bullets.forEach((bullet) => {
       const li = document.createElement("li");
-      li.textContent = bullet;
+      const colonIdx = bullet.indexOf(":");
+      if (colonIdx > 0 && colonIdx < 48) {
+        const strong = document.createElement("strong");
+        strong.textContent = `${bullet.slice(0, colonIdx + 1)} `;
+        li.appendChild(strong);
+        li.appendChild(document.createTextNode(bullet.slice(colonIdx + 1).trim()));
+      } else {
+        li.textContent = bullet;
+      }
       listEl.appendChild(li);
     });
 
@@ -1825,6 +1860,57 @@ async function refreshAllData() {
   renderExpiryTab();
   renderRedistributionTab();
   renderProcurementTab();
+  renderAboutTab();
+}
+
+function renderAboutTab() {
+  const medBody = document.getElementById("about-medicines-body");
+  if (medBody) {
+    clearNode(medBody);
+    appState.medicines.forEach((m) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(tdText(m.id, "SKU ID"));
+      tr.appendChild(tdText(m.name, "Medicine"));
+      tr.appendChild(tdText(m.unit, "Dosage Form"));
+
+      const storeTd = document.createElement("td");
+      storeTd.setAttribute("data-label", "Storage");
+      const storePill = document.createElement("span");
+      storePill.className = m.cold_chain ? "med-pill med-pill-cold" : "med-pill";
+      storePill.textContent = m.cold_chain ? "2–8°C Cold-Chain" : "Ambient 15–25°C";
+      storeTd.appendChild(storePill);
+      tr.appendChild(storeTd);
+
+      const critTd = document.createElement("td");
+      critTd.setAttribute("data-label", "Criticality");
+      const critPill = document.createElement("span");
+      critPill.className = m.criticality === "A" ? "med-pill med-pill-crit-a" : "med-pill";
+      const critLabel = m.criticality === "A" ? "Class A (Vital)" : m.criticality === "B" ? "Class B (Essential)" : "Class C (Supportive)";
+      critPill.textContent = critLabel;
+      critTd.appendChild(critPill);
+      tr.appendChild(critTd);
+
+      tr.appendChild(tdText(m.pack_size, "Pack Size"));
+      tr.appendChild(tdText(pluralize(m.lead_time_days, "day"), "Lead Time"));
+      tr.appendChild(tdText(fmtInr(m.unit_cost), "Unit Cost (INR)"));
+      medBody.appendChild(tr);
+    });
+  }
+
+  const facBody = document.getElementById("about-facilities-body");
+  if (facBody) {
+    clearNode(facBody);
+    appState.facilities.forEach((f) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(tdText(f.id, "ID"));
+      tr.appendChild(tdText(f.name, "Facility Name"));
+      tr.appendChild(tdText(f.type, "Tier"));
+      tr.appendChild(tdText(f.city, "City"));
+      tr.appendChild(tdText(f.cold_chain_capable ? "Yes (2–8°C)" : "Ambient Only", "Cold-Chain"));
+      tr.appendChild(tdText(Number(f.storage_capacity).toLocaleString("en-IN"), "Capacity (Units)"));
+      facBody.appendChild(tr);
+    });
+  }
 }
 
 function wireFilterControls() {
@@ -1874,6 +1960,30 @@ async function initApp() {
   wireTabs();
   wireStockoutSorting();
   wireFilterControls();
+
+  document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetTabId = btn.getAttribute("data-jump-tab");
+      const tabEl = targetTabId ? document.getElementById(targetTabId) : null;
+      if (tabEl) {
+        activateTab(tabEl, true);
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-jump-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.getAttribute("data-jump-target");
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
+    });
+  });
+
+  document.getElementById("back-to-top-btn")?.addEventListener("click", () => {
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  });
 
   document.getElementById("run-brief-analysis-btn").addEventListener("click", runBriefAnalysisWalkthrough);
   document.getElementById("refresh-briefing-btn").addEventListener("click", () => {

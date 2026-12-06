@@ -49,6 +49,10 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         assert 'id="pair-drawer"' in html
         assert 'id="impact-days-prevented"' in html
         assert 'id="ai-chat-thread"' in html
+        assert 'id="tab-about"' in html
+        assert 'id="panel-about"' in html
+        assert 'id="about-medicines-body"' in html
+        assert "Anshul Patil" in html
         assert "suggestion-chip" in html
         assert "Critical stockout predictions" in html
         assert "<strong>1. " not in html
@@ -62,6 +66,7 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
             "Redistribution",
             "Procurement",
             "Ask AI",
+            "About",
         ):
             assert tab_name in html
 
