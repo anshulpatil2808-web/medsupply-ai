@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    MedSupply AI — Accessible Healthcare Operations Dashboard
-   Vanilla JS, Chart.js + Leaflet (SRI), zero innerHTML/eval, strict CSP safe
+   Vanilla JS, Chart.js + Leaflet (SRI), safe DOM API rendering, strict CSP safe
    ========================================================================== */
 
 const LEVEL_SHORT = {
@@ -16,12 +16,10 @@ const STATUS_ICON = {
   CRITICAL: "[!]",
   HIGH: "[▲]",
   MEDIUM: "[●]",
+  NORMAL: "[●]",
   WARNING: "[▲]",
   LOW: "[✓]",
   OK: "[✓]",
-  IMMEDIATE: "[!]",
-  SOON: "[▲]",
-  ROUTINE: "[✓]",
   PENDING_APPROVAL: "[…]",
   APPROVED: "[✓]",
   REJECTED: "[✕]",
@@ -62,6 +60,7 @@ const appState = {
   activeChartPair: { facilityId: "FAC-A", medicineId: "MED-AMOX" },
   activeDrawerPair: null,
   lastFocusedBeforeDrawer: null,
+  activeTooltipTrigger: null,
   spotlightProposal: null,
 };
 
@@ -76,9 +75,7 @@ function clearNode(node) {
 function tdText(value, dataLabel = "") {
   const td = document.createElement("td");
   td.textContent = value === null || value === undefined ? "--" : String(value);
-  if (dataLabel) {
-    td.setAttribute("data-label", dataLabel);
-  }
+  if (dataLabel) td.setAttribute("data-label", dataLabel);
   return td;
 }
 
@@ -93,7 +90,6 @@ function makeBadge(label, levelKey) {
 
   const txt = document.createElement("span");
   txt.textContent = label;
-
   span.appendChild(icon);
   span.appendChild(txt);
   return span;
@@ -104,24 +100,21 @@ function fmtInr(amount) {
 }
 
 function pluralize(count, singular, plural = `${singular}s`) {
-  const n = Number(count);
-  return `${count} ${n === 1 ? singular : plural}`;
+  return `${count} ${Number(count) === 1 ? singular : plural}`;
 }
 
 function prefersReducedMotion() {
-  return Boolean(
-    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
 function delayMs(ms) {
-  if (prefersReducedMotion()) return Promise.resolve();
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+  return prefersReducedMotion()
+    ? Promise.resolve()
+    : new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function getCssToken(name, fallback) {
-  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return val || fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
 function setStatus(message) {
@@ -135,13 +128,8 @@ function setError(message) {
   const banner = document.getElementById("error-banner");
   const textEl = document.getElementById("error-text");
   if (!banner || !textEl) return;
-  if (message) {
-    textEl.textContent = message;
-    banner.hidden = false;
-  } else {
-    textEl.textContent = "";
-    banner.hidden = true;
-  }
+  textEl.textContent = message || "";
+  banner.hidden = !message;
 }
 
 function showToast(message) {
@@ -152,9 +140,7 @@ function showToast(message) {
   toast.textContent = message;
   region.appendChild(toast);
   window.setTimeout(() => {
-    if (toast.parentNode) {
-      toast.parentNode.removeChild(toast);
-    }
+    if (toast.parentNode) toast.parentNode.removeChild(toast);
   }, 4200);
 }
 
@@ -184,15 +170,24 @@ function updateAiStatusIndicator(statusObj) {
   }
 }
 
+async function refreshAiStatusIndicator(fallbackSource) {
+  try {
+    updateAiStatusIndicator(await fetchJson("/api/ai/status"));
+  } catch (_ignored) {
+    updateAiStatusIndicator({
+      gemini_configured: fallbackSource === "gemini",
+      last_source: fallbackSource,
+    });
+  }
+}
+
 async function fetchJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
     try {
       const err = await response.json();
-      if (err && typeof err.detail === "string") {
-        detail = err.detail;
-      }
+      if (err && typeof err.detail === "string") detail = err.detail;
     } catch (_ignored) {
       // preserve HTTP status detail
     }
@@ -222,107 +217,54 @@ function populateSelect(selectEl, items, labelFn, includeAllLabel = "") {
   }
 }
 
-/* ---------- THEME MANAGEMENT (Dark default, Light via media/toggle) ---------- */
+function makeMedicineCell(medicineId, medicineName, dataLabel = "Medicine") {
+  const td = document.createElement("td");
+  if (dataLabel) td.setAttribute("data-label", dataLabel);
+
+  const med = appState.medicines.find((m) => m.id === medicineId);
+  const nameSpan = document.createElement("span");
+  nameSpan.textContent = medicineName;
+  td.appendChild(nameSpan);
+
+  if (med && med.cold_chain) {
+    const pill = document.createElement("span");
+    pill.className = "med-pill med-pill-cold";
+    pill.textContent = "2–8°C";
+    pill.title = "Cold-chain controlled storage (2–8°C)";
+    td.appendChild(document.createTextNode(" "));
+    td.appendChild(pill);
+  }
+  return td;
+}
+
+/* ---------- THEME, SIDEBAR & KEYBOARD FOCUS TRAP ---------- */
 
 function resolveEffectiveTheme() {
   const saved = window.localStorage ? localStorage.getItem("medsupply_theme") : null;
-  if (saved === "light" || saved === "dark") {
-    return saved;
-  }
-  if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
-    return "light";
-  }
-  return "dark";
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
 function applyTheme(theme, persist = false) {
   document.documentElement.dataset.theme = theme;
-  if (persist && window.localStorage) {
-    localStorage.setItem("medsupply_theme", theme);
-  }
+  if (persist && window.localStorage) localStorage.setItem("medsupply_theme", theme);
+
   const labelEl = document.getElementById("theme-toggle-label");
   const iconUse = document.querySelector("#theme-toggle-icon use");
   const btn = document.getElementById("theme-toggle-btn");
-  if (theme === "light") {
-    if (labelEl) labelEl.textContent = "Dark";
-    if (iconUse) iconUse.setAttribute("href", "#icon-moon");
-    if (btn) btn.setAttribute("aria-label", "Switch to dark theme");
-  } else {
-    if (labelEl) labelEl.textContent = "Light";
-    if (iconUse) iconUse.setAttribute("href", "#icon-sun");
-    if (btn) btn.setAttribute("aria-label", "Switch to light theme");
-  }
+  const toDark = theme === "light";
+  if (labelEl) labelEl.textContent = toDark ? "Dark" : "Light";
+  if (iconUse) iconUse.setAttribute("href", toDark ? "#icon-moon" : "#icon-sun");
+  if (btn) btn.setAttribute("aria-label", toDark ? "Switch to dark theme" : "Switch to light theme");
+
   renderKpiSparklines();
   if (appState.activeChartPair) {
-    loadStockoutDetailChart(
-      appState.activeChartPair.facilityId,
-      appState.activeChartPair.medicineId,
-      false
-    );
+    loadStockoutDetailChart(appState.activeChartPair.facilityId, appState.activeChartPair.medicineId, false);
   }
-  if (appState.activeDrawerPair) {
-    const drawer = document.getElementById("pair-drawer");
-    if (drawer && !drawer.hidden) {
-      openPairDrawer(appState.activeDrawerPair.facilityId, appState.activeDrawerPair.medicineId, null, true);
-    }
+  const drawer = document.getElementById("pair-drawer");
+  if (appState.activeDrawerPair && drawer && !drawer.hidden) {
+    openPairDrawer(appState.activeDrawerPair.facilityId, appState.activeDrawerPair.medicineId, null, true);
   }
-}
-
-function wireThemeAndSidebar() {
-  applyTheme(resolveEffectiveTheme(), false);
-
-  const themeBtn = document.getElementById("theme-toggle-btn");
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      const current = document.documentElement.dataset.theme === "light" ? "light" : "dark";
-      const next = current === "light" ? "dark" : "light";
-      applyTheme(next, true);
-      showToast(`Switched to ${next} theme.`);
-    });
-  }
-
-  const shell = document.getElementById("app-shell");
-  const collapseBtn = document.getElementById("sidebar-collapse-btn");
-  if (collapseBtn && shell) {
-    collapseBtn.addEventListener("click", () => {
-      const collapsed = shell.classList.toggle("sidebar-collapsed");
-      collapseBtn.setAttribute("aria-expanded", String(!collapsed));
-      window.setTimeout(() => appState.networkMap?.invalidateSize(), 200);
-    });
-  }
-
-  const mobileBtn = document.getElementById("mobile-menu-btn");
-  const backdrop = document.getElementById("sidebar-backdrop");
-  const closeMobileNav = () => {
-    if (!shell) return;
-    shell.classList.remove("mobile-nav-open");
-    if (mobileBtn) mobileBtn.setAttribute("aria-expanded", "false");
-    if (backdrop) backdrop.hidden = true;
-  };
-  if (mobileBtn && shell) {
-    mobileBtn.addEventListener("click", () => {
-      const opening = !shell.classList.contains("mobile-nav-open");
-      shell.classList.toggle("mobile-nav-open", opening);
-      mobileBtn.setAttribute("aria-expanded", String(opening));
-      if (backdrop) backdrop.hidden = !opening;
-    });
-  }
-  if (backdrop) {
-    backdrop.addEventListener("click", closeMobileNav);
-  }
-  document.addEventListener("keydown", (event) => {
-    const drawer = document.getElementById("pair-drawer");
-    if (event.key === "Escape") {
-      closeMobileNav();
-      if (drawer && !drawer.hidden) {
-        closePairDrawer();
-      }
-      return;
-    }
-    if (event.key === "Tab" && drawer && !drawer.hidden) {
-      trapDrawerFocus(event, drawer);
-    }
-  });
 }
 
 function trapDrawerFocus(event, drawer) {
@@ -332,6 +274,7 @@ function trapDrawerFocus(event, drawer) {
     )
   ).filter((el) => el.getClientRects().length > 0);
   if (focusable.length === 0) return;
+
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
   if (event.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) {
@@ -343,39 +286,69 @@ function trapDrawerFocus(event, drawer) {
   }
 }
 
-/* ---------- TABS (Keyboard + ARIA) ---------- */
-
-function activateTab(tabButton, moveFocus = false) {
-  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-  tabs.forEach((btn) => {
-    const isTarget = btn === tabButton;
-    btn.setAttribute("aria-selected", String(isTarget));
-    btn.setAttribute("tabindex", isTarget ? "0" : "-1");
-    const panelId = btn.getAttribute("aria-controls");
-    const panel = panelId ? document.getElementById(panelId) : null;
-    if (panel) {
-      panel.hidden = !isTarget;
-    }
+function wireThemeAndSidebar() {
+  applyTheme(resolveEffectiveTheme(), false);
+  document.getElementById("theme-toggle-btn")?.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    applyTheme(next, true);
+    showToast(`Switched to ${next} theme.`);
   });
 
   const shell = document.getElementById("app-shell");
-  const backdrop = document.getElementById("sidebar-backdrop");
+  const collapseBtn = document.getElementById("sidebar-collapse-btn");
+  collapseBtn?.addEventListener("click", () => {
+    const collapsed = shell?.classList.toggle("sidebar-collapsed");
+    collapseBtn.setAttribute("aria-expanded", String(!collapsed));
+    window.setTimeout(() => appState.networkMap?.invalidateSize(), 200);
+  });
+
   const mobileBtn = document.getElementById("mobile-menu-btn");
-  if (shell && shell.classList.contains("mobile-nav-open")) {
-    shell.classList.remove("mobile-nav-open");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  const closeMobileNav = () => {
+    shell?.classList.remove("mobile-nav-open");
     if (mobileBtn) mobileBtn.setAttribute("aria-expanded", "false");
+    if (backdrop) backdrop.hidden = true;
+  };
+  mobileBtn?.addEventListener("click", () => {
+    const opening = !shell?.classList.contains("mobile-nav-open");
+    shell?.classList.toggle("mobile-nav-open", opening);
+    mobileBtn.setAttribute("aria-expanded", String(opening));
+    if (backdrop) backdrop.hidden = !opening;
+  });
+  backdrop?.addEventListener("click", closeMobileNav);
+
+  document.addEventListener("keydown", (event) => {
+    const drawer = document.getElementById("pair-drawer");
+    if (event.key === "Escape") {
+      closeMobileNav();
+      if (drawer && !drawer.hidden) closePairDrawer();
+    } else if (event.key === "Tab" && drawer && !drawer.hidden) {
+      trapDrawerFocus(event, drawer);
+    }
+  });
+}
+
+/* ---------- TABS (Keyboard + ARIA) ---------- */
+
+function activateTab(tabButton, moveFocus = false) {
+  document.querySelectorAll('[role="tab"]').forEach((btn) => {
+    const isTarget = btn === tabButton;
+    btn.setAttribute("aria-selected", String(isTarget));
+    btn.setAttribute("tabindex", isTarget ? "0" : "-1");
+    const panel = document.getElementById(btn.getAttribute("aria-controls") || "");
+    if (panel) panel.hidden = !isTarget;
+  });
+
+  const shell = document.getElementById("app-shell");
+  if (shell?.classList.contains("mobile-nav-open")) {
+    shell.classList.remove("mobile-nav-open");
+    document.getElementById("mobile-menu-btn")?.setAttribute("aria-expanded", "false");
+    const backdrop = document.getElementById("sidebar-backdrop");
     if (backdrop) backdrop.hidden = true;
   }
 
-  if (moveFocus) {
-    tabButton.focus();
-  }
-  const labelSpan = tabButton.querySelector(".tab-label");
-  const label = labelSpan ? labelSpan.textContent.trim() : tabButton.textContent.trim();
-  const activePill = document.getElementById("active-view-pill");
-  if (activePill) {
-    activePill.textContent = `View: ${label}`;
-  }
+  if (moveFocus) tabButton.focus();
+  const label = tabButton.querySelector(".tab-label")?.textContent.trim() || tabButton.textContent.trim();
   setStatus(`Viewing ${label}.`);
 
   if (tabButton.id === "tab-overview" && appState.networkMap) {
@@ -385,45 +358,22 @@ function activateTab(tabButton, moveFocus = false) {
   }
 }
 
-function makeMedicineCell(medicineId, medicineName, dataLabel = "Medicine") {
-  const td = document.createElement("td");
-  if (dataLabel) td.setAttribute("data-label", dataLabel);
-
-  const med = appState.medicines.find((m) => m.id === medicineId);
-  const nameSpan = document.createElement("span");
-  nameSpan.textContent = medicineName;
-  td.appendChild(nameSpan);
-
-  if (med && med.cold_chain) {
-    const gap = document.createTextNode(" ");
-    const pill = document.createElement("span");
-    pill.className = "med-pill med-pill-cold";
-    pill.textContent = "2–8°C";
-    pill.title = "Cold-chain controlled storage (2–8°C)";
-    td.appendChild(gap);
-    td.appendChild(pill);
-  }
-  return td;
-}
-
 function wireTabs() {
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   tabs.forEach((tab, idx) => {
     tab.addEventListener("click", () => activateTab(tab, false));
     tab.addEventListener("keydown", (event) => {
-      let nextIdx = null;
-      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-        nextIdx = (idx + 1) % tabs.length;
-      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-        nextIdx = (idx - 1 + tabs.length) % tabs.length;
-      } else if (event.key === "Home") {
-        nextIdx = 0;
-      } else if (event.key === "End") {
-        nextIdx = tabs.length - 1;
-      }
-      if (nextIdx !== null) {
+      const nextByKey = {
+        ArrowRight: (idx + 1) % tabs.length,
+        ArrowDown: (idx + 1) % tabs.length,
+        ArrowLeft: (idx - 1 + tabs.length) % tabs.length,
+        ArrowUp: (idx - 1 + tabs.length) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      if (event.key in nextByKey) {
         event.preventDefault();
-        activateTab(tabs[nextIdx], true);
+        activateTab(tabs[nextByKey[event.key]], true);
       }
     });
   });
@@ -435,9 +385,8 @@ function renderSingleSparkline(canvasId, values, colorToken) {
   if (typeof Chart === "undefined") return;
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  if (appState.sparkCharts[canvasId]) {
-    appState.sparkCharts[canvasId].destroy();
-  }
+  appState.sparkCharts[canvasId]?.destroy();
+
   const strokeColor = getCssToken(colorToken, "#2dd4bf");
   appState.sparkCharts[canvasId] = new Chart(canvas, {
     type: "line",
@@ -460,10 +409,7 @@ function renderSingleSparkline(canvasId, values, colorToken) {
       maintainAspectRatio: false,
       animation: false,
       plugins: { legend: { display: false }, tooltip: { enabled: false } },
-      scales: {
-        x: { display: false },
-        y: { display: false, beginAtZero: true },
-      },
+      scales: { x: { display: false }, y: { display: false, beginAtZero: true } },
     },
   });
 }
@@ -472,31 +418,28 @@ function renderKpiSparklines() {
   if (!appState.facilities.length || !appState.stockouts.length) return;
   const facIds = appState.facilities.map((f) => f.id);
 
-  const critByFac = facIds.map(
-    (fid) => appState.stockouts.filter((s) => s.facility_id === fid && s.status === "CRITICAL").length
+  renderSingleSparkline(
+    "spark-critical",
+    facIds.map((fid) => appState.stockouts.filter((s) => s.facility_id === fid && s.status === "CRITICAL").length),
+    "--crit-bd"
   );
-  renderSingleSparkline("spark-critical", critByFac, "--crit-bd");
-
   if (appState.expiryRisks) {
-    const expByFac = facIds.map((fid) =>
-      appState.expiryRisks.risks
-        .filter((r) => r.facility_id === fid)
-        .reduce((acc, r) => acc + r.projected_waste_units, 0)
+    renderSingleSparkline(
+      "spark-expiry",
+      facIds.map((fid) => appState.expiryRisks.risks.filter((r) => r.facility_id === fid).reduce((a, r) => a + r.projected_waste_units, 0)),
+      "--high-bd"
     );
-    renderSingleSparkline("spark-expiry", expByFac, "--high-bd");
-
-    const avoidByFac = facIds.map((fid) =>
-      appState.expiryRisks.risks
-        .filter((r) => r.facility_id === fid)
-        .reduce((acc, r) => acc + r.avoidable_waste_value, 0)
+    renderSingleSparkline(
+      "spark-waste",
+      facIds.map((fid) => appState.expiryRisks.risks.filter((r) => r.facility_id === fid).reduce((a, r) => a + r.avoidable_waste_value, 0)),
+      "--low-bd"
     );
-    renderSingleSparkline("spark-waste", avoidByFac, "--low-bd");
   }
-
-  const xferByFac = facIds.map(
-    (fid) => appState.proposals.filter((p) => p.to_facility_id === fid).length
+  renderSingleSparkline(
+    "spark-transfers",
+    facIds.map((fid) => appState.proposals.filter((p) => p.to_facility_id === fid).length),
+    "--primary"
   );
-  renderSingleSparkline("spark-transfers", xferByFac, "--primary");
 }
 
 function renderOverviewKpis() {
@@ -507,46 +450,30 @@ function renderOverviewKpis() {
 
   if (appState.expiryRisks) {
     const s = appState.expiryRisks.summary;
-    document.getElementById("kpi-expiry-units").textContent =
-      s.total_projected_waste_units.toLocaleString("en-IN");
-    document.getElementById("kpi-expiry-batches").textContent =
-      `High-risk batches: ${s.high_risk_count}`;
-    document.getElementById("kpi-avoidable-value").textContent = fmtInr(
-      s.total_avoidable_waste_value
-    );
-    document.getElementById("kpi-total-waste").textContent =
-      `Total projected waste: ${fmtInr(s.total_projected_waste_value)}`;
+    document.getElementById("kpi-expiry-units").textContent = s.total_projected_waste_units.toLocaleString("en-IN");
+    document.getElementById("kpi-expiry-batches").textContent = `High-risk batches: ${s.high_risk_count}`;
+    document.getElementById("kpi-avoidable-value").textContent = fmtInr(s.total_avoidable_waste_value);
+    document.getElementById("kpi-total-waste").textContent = `Total waste: ${fmtInr(s.total_projected_waste_value)}`;
+    document.getElementById("impact-waste-avoided").textContent = fmtInr(s.total_avoidable_waste_value);
+    document.getElementById("impact-avoidance-rate").textContent = `Mitigation rate: ${s.avoidance_rate_pct}%`;
   }
 
   const pendingCount = appState.proposals.filter((p) => p.status === "PENDING_APPROVAL").length;
   const approvedCount = appState.proposals.filter((p) => p.status === "APPROVED").length;
   document.getElementById("kpi-pending-transfers").textContent = String(pendingCount);
   if (appState.procurement) {
-    document.getElementById("kpi-proc-orders").textContent =
-      `Fallback POs: ${appState.procurement.total_recommendations}`;
+    document.getElementById("kpi-proc-orders").textContent = `Fallback POs: ${appState.procurement.total_recommendations}`;
   }
 
-  // Impact of this platform card
   const activeProps = appState.proposals.filter((p) => p.status !== "REJECTED");
   const daysPrevented = activeProps.reduce((sum, p) => sum + Number(p.shortage_days_averted || 0), 0);
   const unitsScheduled = activeProps.reduce((sum, p) => sum + Number(p.qty || 0), 0);
   const costPreserved = activeProps.reduce((sum, p) => sum + Number(p.cost_saved || 0), 0);
 
   document.getElementById("impact-days-prevented").textContent = pluralize(daysPrevented, "day");
-  if (appState.expiryRisks) {
-    const s = appState.expiryRisks.summary;
-    document.getElementById("impact-waste-avoided").textContent = fmtInr(
-      s.total_avoidable_waste_value
-    );
-    document.getElementById("impact-avoidance-rate").textContent =
-      `Mitigation rate: ${s.avoidance_rate_pct}%`;
-  }
-  document.getElementById("impact-transfers-ratio").textContent =
-    `${appState.proposals.length} / ${approvedCount}`;
-  document.getElementById("impact-units-moved").textContent =
-    `${pluralize(unitsScheduled, "unit")} scheduled`;
+  document.getElementById("impact-transfers-ratio").textContent = `${appState.proposals.length} / ${approvedCount}`;
+  document.getElementById("impact-units-moved").textContent = `${pluralize(unitsScheduled, "unit")} scheduled`;
   document.getElementById("impact-cost-saved").textContent = fmtInr(costPreserved);
-
   renderKpiSparklines();
 }
 
@@ -555,17 +482,12 @@ function renderOverviewKpis() {
 function renderBriefMatrix() {
   const tbody = document.getElementById("brief-matrix-body");
   clearNode(tbody);
-
   const briefSpecs = [
     { brief: "Medicine X", id: "MED-AMOX", name: "Amoxicillin 500mg" },
     { brief: "Medicine Y", id: "MED-ORS", name: "ORS Sachets" },
     { brief: "Medicine Z", id: "MED-ARTL", name: "Artemether-Lumefantrine" },
   ];
-
-  const stockLookup = new Map();
-  appState.stockouts.forEach((s) => {
-    stockLookup.set(`${s.facility_id}:${s.medicine_id}`, s.stock_on_hand);
-  });
+  const stockLookup = new Map(appState.stockouts.map((s) => [`${s.facility_id}:${s.medicine_id}`, s.stock_on_hand]));
 
   briefSpecs.forEach((spec) => {
     const tr = document.createElement("tr");
@@ -584,58 +506,56 @@ function setStepperStage(stageNum, isFinalDone = false) {
     const li = document.getElementById(`wt-li-${i}`);
     if (pill) {
       pill.classList.remove("is-active", "is-done");
-      if (isFinalDone || i < stageNum) {
-        pill.classList.add("is-done");
-      } else if (i === stageNum) {
-        pill.classList.add("is-active");
-      }
+      if (isFinalDone || i < stageNum) pill.classList.add("is-done");
+      else if (i === stageNum) pill.classList.add("is-active");
     }
-    if (li) {
-      li.classList.toggle("step-active", !isFinalDone && i === stageNum);
-    }
+    li?.classList.toggle("step-active", !isFinalDone && i === stageNum);
   }
+}
+
+async function renderWalkthroughStages(statusEl) {
+  setStepperStage(1);
+  statusEl.textContent = "Step 1/5: Predicting stockout horizon for Facility A (Amoxicillin)...";
+  const predDetail = await fetchJson("/api/predictions/FAC-A/MED-AMOX");
+  const so = predDetail.stockout;
+  document.getElementById("wt-step-prediction").textContent =
+    `Status ${so.status}: ${so.stock_on_hand} capsules on hand, ${so.avg_daily_forecast}/day forecast → stockout in ${pluralize(so.days_to_stockout, "day")} (${so.stockout_date || "N/A"}).`;
+  await delayMs(200);
+
+  setStepperStage(2);
+  statusEl.textContent = "Step 2/5: Evaluating FEFO expiry exposure at donor Facility B...";
+  const expiryData = await fetchJson("/api/expiry/risks");
+  const bRisk = expiryData.risks.find(
+    (r) => r.facility_id === "FAC-B" && r.medicine_id === "MED-AMOX" && r.projected_waste_units > 0
+  );
+  document.getElementById("wt-step-expiry").textContent = bRisk
+    ? `Lot ${bRisk.batch_id} at Facility B (${pluralize(bRisk.qty, "unit")}, ${bRisk.days_to_expiry}d left) faces ${pluralize(bRisk.projected_waste_units, "unit")} projected waste (${fmtInr(bRisk.waste_value)}, ${bRisk.risk_level} risk).`
+    : "No expiring donor batch currently flagged.";
+  await delayMs(200);
+
+  setStepperStage(3);
+  statusEl.textContent = "Step 3/5: Ranking inter-facility redistribution proposal...";
+  const proposals = await fetchJson("/api/redistribution/proposals");
+  const prop = proposals.find(
+    (p) => p.medicine_id === "MED-AMOX" && p.from_facility_id === "FAC-B" && p.to_facility_id === "FAC-A"
+  );
+  appState.spotlightProposal = prop || null;
+  document.getElementById("wt-step-transfer").textContent = prop
+    ? `${prop.id}: Transfer ${pluralize(prop.qty, "unit")} B → A (${prop.transit_days}d transit, averts ${pluralize(prop.shortage_days_averted, "shortage day")}, avoids ${pluralize(prop.waste_units_avoided, "waste unit")}, saves ${fmtInr(prop.cost_saved)}, impact score ${prop.impact_score}, status ${prop.status}).`
+    : "No matching B → A transfer proposal found.";
+  await delayMs(200);
+  return prop;
 }
 
 async function runBriefAnalysisWalkthrough() {
   const btn = document.getElementById("run-brief-analysis-btn");
-  const box = document.getElementById("brief-walkthrough");
   const statusEl = document.getElementById("walkthrough-status");
-  box.hidden = false;
+  document.getElementById("brief-walkthrough").hidden = false;
   btn.disabled = true;
   setError("");
 
   try {
-    setStepperStage(1);
-    statusEl.textContent = "Step 1/5: Predicting stockout horizon for Facility A (Amoxicillin)...";
-    const predDetail = await fetchJson("/api/predictions/FAC-A/MED-AMOX");
-    const so = predDetail.stockout;
-    document.getElementById("wt-step-prediction").textContent =
-      `Status ${so.status}: ${so.stock_on_hand} capsules on hand, ${so.avg_daily_forecast}/day forecast → stockout in ${pluralize(so.days_to_stockout, "day")} (${so.stockout_date || "N/A"}).`;
-    await delayMs(200);
-
-    setStepperStage(2);
-    statusEl.textContent = "Step 2/5: Evaluating FEFO expiry exposure at donor Facility B...";
-    const expiryData = await fetchJson("/api/expiry/risks");
-    const bRisk = expiryData.risks.find(
-      (r) => r.facility_id === "FAC-B" && r.medicine_id === "MED-AMOX" && r.projected_waste_units > 0
-    );
-    document.getElementById("wt-step-expiry").textContent = bRisk
-      ? `Lot ${bRisk.batch_id} at Facility B (${pluralize(bRisk.qty, "unit")}, ${bRisk.days_to_expiry}d left) faces ${pluralize(bRisk.projected_waste_units, "unit")} projected waste (${fmtInr(bRisk.waste_value)}, ${bRisk.risk_level} risk).`
-      : "No expiring donor batch currently flagged.";
-    await delayMs(200);
-
-    setStepperStage(3);
-    statusEl.textContent = "Step 3/5: Ranking inter-facility redistribution proposal...";
-    const proposals = await fetchJson("/api/redistribution/proposals");
-    const prop = proposals.find(
-      (p) => p.medicine_id === "MED-AMOX" && p.from_facility_id === "FAC-B" && p.to_facility_id === "FAC-A"
-    );
-    appState.spotlightProposal = prop || null;
-    document.getElementById("wt-step-transfer").textContent = prop
-      ? `${prop.id}: Transfer ${pluralize(prop.qty, "unit")} B → A (${prop.transit_days}d transit, averts ${pluralize(prop.shortage_days_averted, "shortage day")}, avoids ${pluralize(prop.waste_units_avoided, "waste unit")}, saves ${fmtInr(prop.cost_saved)}, impact score ${prop.impact_score}, status ${prop.status}).`
-      : "No matching B → A transfer proposal found.";
-    await delayMs(200);
-
+    const prop = await renderWalkthroughStages(statusEl);
     setStepperStage(4);
     statusEl.textContent = "Step 4/5: Generating grounded AI explanation...";
     const aiResp = await fetchJson("/api/ai/explain/FAC-A/MED-AMOX");
@@ -644,32 +564,20 @@ async function runBriefAnalysisWalkthrough() {
     const badge = document.getElementById("wt-source-badge");
     badge.textContent = aiResp.source === "gemini" ? "Gemini" : "Rule-based";
     badge.hidden = false;
-
-    const factsPre = document.getElementById("wt-facts-pre");
-    factsPre.textContent = JSON.stringify(aiResp.facts_used || {}, null, 2);
+    document.getElementById("wt-facts-pre").textContent = JSON.stringify(aiResp.facts_used || {}, null, 2);
     document.getElementById("wt-facts-details").hidden = false;
     await delayMs(200);
 
-    setStepperStage(5, !(prop && prop.status === "PENDING_APPROVAL"));
-    const actionsBox = document.getElementById("wt-approval-actions");
-    const approveTextEl = document.getElementById("wt-step-approve");
-    if (prop && prop.status === "PENDING_APPROVAL") {
-      approveTextEl.textContent = `${prop.id} awaits pharmacist approval to move ${pluralize(prop.qty, "unit")} from Facility B to Facility A.`;
-      actionsBox.hidden = false;
-    } else if (prop) {
-      approveTextEl.textContent = `${prop.id} status is ${prop.status}${prop.reviewed_by ? ` (by ${prop.reviewed_by})` : ""}.`;
-      actionsBox.hidden = true;
-    } else {
-      approveTextEl.textContent = "No pending transfer requires approval.";
-      actionsBox.hidden = true;
-    }
+    const pending = Boolean(prop && prop.status === "PENDING_APPROVAL");
+    setStepperStage(5, !pending);
+    document.getElementById("wt-approval-actions").hidden = !pending;
+    document.getElementById("wt-step-approve").textContent = pending
+      ? `${prop.id} awaits pharmacist approval to move ${pluralize(prop.qty, "unit")} from Facility B to Facility A.`
+      : prop
+        ? `${prop.id} status is ${prop.status}${prop.reviewed_by ? ` (by ${prop.reviewed_by})` : ""}.`
+        : "No pending transfer requires approval.";
 
-    try {
-      updateAiStatusIndicator(await fetchJson("/api/ai/status"));
-    } catch (_ignored) {
-      updateAiStatusIndicator({ gemini_configured: aiResp.source === "gemini", last_source: aiResp.source });
-    }
-
+    await refreshAiStatusIndicator(aiResp.source);
     statusEl.textContent = "Walkthrough complete.";
     setStatus("Brief A/B/C AI analysis walkthrough completed.");
   } catch (err) {
@@ -698,7 +606,7 @@ function showHeatmapTooltip(targetBtn, item) {
   const dStr = item.days_to_stockout === null ? ">30d" : pluralize(item.days_to_stockout, "day");
   line1.textContent = `Stock: ${item.stock_on_hand} · Stockout: ${dStr} · Risk: ${item.risk_level} (${item.risk_score}/100)`;
   const line2 = document.createElement("div");
-  const driver = item.top_drivers && item.top_drivers[0] ? item.top_drivers[0].detail : "Balanced inventory";
+  const driver = item.top_drivers?.[0]?.detail || "Balanced inventory";
   line2.textContent = `Top driver: ${driver}`;
 
   tip.appendChild(title);
@@ -707,10 +615,8 @@ function showHeatmapTooltip(targetBtn, item) {
   tip.hidden = false;
 
   const rect = targetBtn.getBoundingClientRect();
-  const top = Math.max(8, rect.top - tip.offsetHeight - 8);
-  const left = Math.min(window.innerWidth - tip.offsetWidth - 12, Math.max(8, rect.left));
-  tip.style.top = `${top}px`;
-  tip.style.left = `${left}px`;
+  tip.style.top = `${Math.max(8, rect.top - tip.offsetHeight - 8)}px`;
+  tip.style.left = `${Math.min(window.innerWidth - tip.offsetWidth - 12, Math.max(8, rect.left))}px`;
 }
 
 function hideHeatmapTooltip() {
@@ -744,11 +650,7 @@ function renderRiskHeatmap() {
   });
   head.appendChild(headerRow);
 
-  const byPair = new Map();
-  appState.riskOverview.items.forEach((item) => {
-    byPair.set(`${item.facility_id}:${item.medicine_id}`, item);
-  });
-
+  const byPair = new Map(appState.riskOverview.items.map((item) => [`${item.facility_id}:${item.medicine_id}`, item]));
   appState.facilities.forEach((fac) => {
     const tr = document.createElement("tr");
     const rowTh = document.createElement("th");
@@ -763,8 +665,7 @@ function renderRiskHeatmap() {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `heatmap-cell-btn lvl-${item.risk_level}`;
-        const shortLvl = LEVEL_SHORT[item.risk_level] || item.risk_level.slice(0, 4);
-        btn.textContent = `${shortLvl} ${Math.round(item.risk_score)}`;
+        btn.textContent = `${LEVEL_SHORT[item.risk_level] || item.risk_level.slice(0, 4)} ${Math.round(item.risk_score)}`;
         btn.setAttribute(
           "aria-label",
           `${fac.name}, ${med.name}: risk ${item.risk_level} score ${item.risk_score}. Open forecast and AI explanation drawer.`
@@ -787,14 +688,45 @@ function renderRiskHeatmap() {
   });
 }
 
+function populateDrawerExplanation(detail, aiResp) {
+  const so = detail.stockout;
+  document.getElementById("drawer-title").textContent = detail.facility.name;
+  document.getElementById("drawer-subtitle").textContent = `${detail.medicine.name} (${detail.medicine.id}) · Status ${so.status}`;
+  document.getElementById("drawer-on-hand").textContent = String(so.stock_on_hand);
+  document.getElementById("drawer-days").textContent = so.days_to_stockout === null ? ">30d" : pluralize(so.days_to_stockout, "day");
+  document.getElementById("drawer-wape").textContent = `${detail.forecast.backtest_wape}%`;
+
+  renderForecastChartIntoCanvas("drawer-chart", "drawerChart", "drawer-chart-sr-body", detail, true);
+
+  document.getElementById("drawer-ai-skeleton").hidden = true;
+  const badge = document.getElementById("drawer-ai-badge");
+  badge.textContent = aiResp.source === "gemini" ? "Gemini" : "Rule-based";
+  badge.hidden = false;
+  document.getElementById("drawer-ai-summary").textContent = aiResp.summary;
+
+  const whyUl = document.getElementById("drawer-ai-why");
+  clearNode(whyUl);
+  aiResp.why_shortage_may_occur.forEach((txt) => {
+    const li = document.createElement("li");
+    li.textContent = txt;
+    whyUl.appendChild(li);
+  });
+
+  const actUl = document.getElementById("drawer-ai-actions");
+  clearNode(actUl);
+  aiResp.recommended_actions.forEach((act) => {
+    const li = document.createElement("li");
+    li.textContent = `${act.action} (${act.owner})`;
+    actUl.appendChild(li);
+  });
+}
+
 async function openPairDrawer(facilityId, medicineId, triggerEl = null, isThemeRefresh = false) {
   const drawer = document.getElementById("pair-drawer");
   const backdrop = document.getElementById("drawer-backdrop");
   if (!drawer || !backdrop) return;
 
-  if (!isThemeRefresh) {
-    appState.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
-  }
+  if (!isThemeRefresh) appState.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
   appState.activeDrawerPair = { facilityId, medicineId };
   drawer.hidden = false;
   backdrop.hidden = false;
@@ -806,54 +738,14 @@ async function openPairDrawer(facilityId, medicineId, triggerEl = null, isThemeR
   clearNode(document.getElementById("drawer-ai-why"));
   clearNode(document.getElementById("drawer-ai-actions"));
   document.getElementById("drawer-ai-badge").hidden = true;
-
-  if (!isThemeRefresh) {
-    document.getElementById("drawer-close-btn").focus();
-  }
+  if (!isThemeRefresh) document.getElementById("drawer-close-btn").focus();
 
   try {
     const [detail, aiResp] = await Promise.all([
       fetchJson(`/api/predictions/${encodeURIComponent(facilityId)}/${encodeURIComponent(medicineId)}`),
       fetchJson(`/api/ai/explain/${encodeURIComponent(facilityId)}/${encodeURIComponent(medicineId)}`),
     ]);
-    const so = detail.stockout;
-    document.getElementById("drawer-title").textContent = `${detail.facility.name}`;
-    document.getElementById("drawer-subtitle").textContent =
-      `${detail.medicine.name} (${detail.medicine.id}) · Status ${so.status}`;
-    document.getElementById("drawer-on-hand").textContent = String(so.stock_on_hand);
-    document.getElementById("drawer-days").textContent =
-      so.days_to_stockout === null ? ">30d" : pluralize(so.days_to_stockout, "day");
-    document.getElementById("drawer-wape").textContent = `${detail.forecast.backtest_wape}%`;
-
-    renderForecastChartIntoCanvas(
-      "drawer-chart",
-      "drawerChart",
-      "drawer-chart-sr-body",
-      detail,
-      true
-    );
-
-    document.getElementById("drawer-ai-skeleton").hidden = true;
-    const badge = document.getElementById("drawer-ai-badge");
-    badge.textContent = aiResp.source === "gemini" ? "Gemini" : "Rule-based";
-    badge.hidden = false;
-    document.getElementById("drawer-ai-summary").textContent = aiResp.summary;
-
-    const whyUl = document.getElementById("drawer-ai-why");
-    clearNode(whyUl);
-    aiResp.why_shortage_may_occur.forEach((txt) => {
-      const li = document.createElement("li");
-      li.textContent = txt;
-      whyUl.appendChild(li);
-    });
-
-    const actUl = document.getElementById("drawer-ai-actions");
-    clearNode(actUl);
-    aiResp.recommended_actions.forEach((act) => {
-      const li = document.createElement("li");
-      li.textContent = `${act.action} (${act.owner})`;
-      actUl.appendChild(li);
-    });
+    populateDrawerExplanation(detail, aiResp);
   } catch (err) {
     document.getElementById("drawer-ai-skeleton").hidden = true;
     document.getElementById("drawer-ai-summary").textContent = `Could not load drawer details: ${err.message}`;
@@ -876,107 +768,61 @@ function closePairDrawer() {
 function computeArrowheadTriangle(fromLatLng, toLatLng) {
   const [lat1, lon1] = fromLatLng;
   const [lat2, lon2] = toLatLng;
-  const dLat = lat2 - lat1;
-  const dLon = lon2 - lon1;
-  const length = Math.hypot(dLat, dLon) || 1;
-  const ux = dLon / length;
-  const uy = dLat / length;
-  const tipLat = lat1 + dLat * 0.72;
-  const tipLon = lon1 + dLon * 0.72;
-  const size = Math.min(0.06, Math.max(0.025, length * 0.14));
+  const angle = Math.atan2(lon2 - lon1, lat2 - lat1);
+  const tipLat = lat1 + (lat2 - lat1) * 0.65;
+  const tipLon = lon1 + (lon2 - lon1) * 0.65;
+  const arrowLen = 0.045;
+  const spread = 0.52;
   return [
     [tipLat, tipLon],
-    [tipLat - uy * size + ux * (size * 0.55), tipLon - ux * size - uy * (size * 0.55)],
-    [tipLat - uy * size - ux * (size * 0.55), tipLon - ux * size + uy * (size * 0.55)],
+    [tipLat - arrowLen * Math.cos(angle - spread), tipLon - arrowLen * Math.sin(angle - spread)],
+    [tipLat - arrowLen * Math.cos(angle + spread), tipLon - arrowLen * Math.sin(angle + spread)],
   ];
 }
 
-function renderNetworkMap() {
+function renderMapSrLists(peakRiskByFacility, activeTransfers) {
   const srFacilities = document.getElementById("map-sr-facilities");
   const srTransfers = document.getElementById("map-sr-transfers");
   clearNode(srFacilities);
   clearNode(srTransfers);
 
-  const peakRiskByFacility = new Map();
-  if (appState.riskOverview) {
-    appState.riskOverview.items.forEach((item) => {
-      const prev = peakRiskByFacility.get(item.facility_id);
-      if (!prev || item.risk_score > prev.risk_score) {
-        peakRiskByFacility.set(item.facility_id, item);
-      }
-    });
-  }
-
-  const facilityById = new Map();
   appState.facilities.forEach((fac) => {
-    facilityById.set(fac.id, fac);
     const peak = peakRiskByFacility.get(fac.id);
-    const level = peak ? peak.risk_level : "LOW";
-    const score = peak ? peak.risk_score : 0;
     const li = document.createElement("li");
     li.textContent =
-      `${fac.id} (${fac.name}, ${fac.city}, ${fac.type}) — Peak risk: ${level} ` +
-      `(score ${score}${peak ? `, ${peak.medicine_name}` : ""}) at lat ${fac.lat}, lon ${fac.lon}.`;
+      `${fac.id} (${fac.name}, ${fac.city}, ${fac.type}) — Peak risk: ${peak ? peak.risk_level : "LOW"} ` +
+      `(score ${peak ? peak.risk_score : 0}${peak ? `, ${peak.medicine_name}` : ""}) at lat ${fac.lat}, lon ${fac.lon}.`;
     srFacilities.appendChild(li);
   });
 
-  const activeTransfers = appState.proposals.filter(
-    (p) => p.status === "PENDING_APPROVAL" || p.status === "APPROVED"
-  );
   if (activeTransfers.length === 0) {
     const li = document.createElement("li");
     li.textContent = "No active or pending transfer routes.";
     srTransfers.appendChild(li);
-  } else {
-    activeTransfers.forEach((p) => {
-      const li = document.createElement("li");
-      li.textContent =
-        `${p.id} [${p.status}]: ${p.from_facility_name} → ${p.to_facility_name}, ` +
-        `${pluralize(p.qty, "unit")} of ${p.medicine_name} (${p.transit_days}d transit, ${p.distance_km} km).`;
-      srTransfers.appendChild(li);
-    });
-  }
-
-  const mapEl = document.getElementById("network-map");
-  if (!mapEl || typeof L === "undefined") {
     return;
   }
+  activeTransfers.forEach((p) => {
+    const li = document.createElement("li");
+    li.textContent = `${p.id} [${p.status}]: ${p.from_facility_name} → ${p.to_facility_name}, ${pluralize(p.qty, "unit")} of ${p.medicine_name} (${p.transit_days}d transit, ${p.distance_km} km).`;
+    srTransfers.appendChild(li);
+  });
+}
 
-  if (!appState.networkMap) {
-    appState.networkMap = L.map(mapEl, { scrollWheelZoom: false });
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 18,
-      attribution: "&copy; OpenStreetMap contributors",
-    }).addTo(appState.networkMap);
-    appState.mapLayerGroup = L.layerGroup().addTo(appState.networkMap);
-  } else {
-    appState.mapLayerGroup.clearLayers();
-  }
-
+function renderFacilityMapMarkers(peakRiskByFacility) {
   const boundsCoords = [];
   appState.facilities.forEach((fac) => {
     const peak = peakRiskByFacility.get(fac.id);
     const level = peak ? peak.risk_level : "LOW";
     const score = peak ? Math.round(peak.risk_score) : 0;
-    const color = RISK_HEX[level] || RISK_HEX.LOW;
     boundsCoords.push([fac.lat, fac.lon]);
 
     const marker = L.circleMarker([fac.lat, fac.lon], {
-      radius: 10,
-      color: "#0f172a",
-      weight: 2,
-      fillColor: color,
-      fillOpacity: 0.92,
+      radius: 10, color: "#0f172a", weight: 2,
+      fillColor: RISK_HEX[level] || RISK_HEX.LOW, fillOpacity: 0.92,
     });
-
     const labelEl = document.createElement("span");
     labelEl.textContent = `${fac.id} · ${LEVEL_SHORT[level] || level} (${score})`;
-    marker.bindTooltip(labelEl, {
-      permanent: true,
-      direction: "top",
-      offset: [0, -8],
-      className: "map-facility-label",
-    });
+    marker.bindTooltip(labelEl, { permanent: true, direction: "top", offset: [0, -8], className: "map-facility-label" });
 
     const popupEl = document.createElement("div");
     const titleEl = document.createElement("strong");
@@ -988,22 +834,19 @@ function renderNetworkMap() {
     marker.bindPopup(popupEl);
     marker.addTo(appState.mapLayerGroup);
   });
+  return boundsCoords;
+}
 
+function renderTransferMapPolylines(activeTransfers, facilityById) {
   activeTransfers.forEach((p) => {
     const src = facilityById.get(p.from_facility_id);
     const dst = facilityById.get(p.to_facility_id);
     if (!src || !dst) return;
 
     const lineColor = p.status === "APPROVED" ? "#22c55e" : "#2dd4bf";
-    const routeCoords = [
-      [src.lat, src.lon],
-      [dst.lat, dst.lon],
-    ];
+    const routeCoords = [[src.lat, src.lon], [dst.lat, dst.lon]];
     const line = L.polyline(routeCoords, {
-      color: lineColor,
-      weight: 3,
-      dashArray: p.status === "APPROVED" ? null : "6 5",
-      opacity: 0.88,
+      color: lineColor, weight: 3, dashArray: p.status === "APPROVED" ? null : "6 5", opacity: 0.88,
     });
     const tipEl = document.createElement("span");
     tipEl.textContent = `${p.id}: ${p.qty} ${p.medicine_id} (${p.from_facility_id} → ${p.to_facility_id})`;
@@ -1011,161 +854,100 @@ function renderNetworkMap() {
     line.addTo(appState.mapLayerGroup);
 
     L.polygon(computeArrowheadTriangle(routeCoords[0], routeCoords[1]), {
-      color: lineColor,
-      fillColor: lineColor,
-      fillOpacity: 0.95,
-      weight: 1,
+      color: lineColor, fillColor: lineColor, fillOpacity: 0.95, weight: 1,
     }).addTo(appState.mapLayerGroup);
   });
-
-  if (boundsCoords.length > 0) {
-    appState.networkMap.fitBounds(boundsCoords, { padding: [36, 36] });
-  }
 }
 
-/* ---------- SHARED FORECAST CHART RENDERER (TODAY + STOCKOUT MARKERS) ---------- */
+function renderNetworkMap() {
+  const peakRiskByFacility = new Map();
+  appState.riskOverview?.items.forEach((item) => {
+    const prev = peakRiskByFacility.get(item.facility_id);
+    if (!prev || item.risk_score > prev.risk_score) peakRiskByFacility.set(item.facility_id, item);
+  });
+
+  const activeTransfers = appState.proposals.filter((p) => p.status === "PENDING_APPROVAL" || p.status === "APPROVED");
+  renderMapSrLists(peakRiskByFacility, activeTransfers);
+
+  const mapEl = document.getElementById("network-map");
+  if (!mapEl || typeof L === "undefined") return;
+  if (!appState.networkMap) {
+    appState.networkMap = L.map(mapEl, { scrollWheelZoom: false });
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18, attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(appState.networkMap);
+    appState.mapLayerGroup = L.layerGroup().addTo(appState.networkMap);
+  } else {
+    appState.mapLayerGroup.clearLayers();
+  }
+
+  const facilityById = new Map(appState.facilities.map((fac) => [fac.id, fac]));
+  const boundsCoords = renderFacilityMapMarkers(peakRiskByFacility);
+  renderTransferMapPolylines(activeTransfers, facilityById);
+  if (boundsCoords.length > 0) appState.networkMap.fitBounds(boundsCoords, { padding: [36, 36] });
+}
+
+/* ---------- SHARED FORECAST CHART RENDERER ---------- */
+
+function populateChartSrTable(srBodyId, histTail, forecastPts, compact) {
+  const srBody = document.getElementById(srBodyId);
+  if (!srBody) return;
+  clearNode(srBody);
+
+  if (!compact) {
+    histTail.forEach((h) => {
+      const tr = document.createElement("tr");
+      [h.date, "Historical", h.qty, "--", "--"].forEach((val) => tr.appendChild(tdText(val)));
+      srBody.appendChild(tr);
+    });
+  }
+  forecastPts.forEach((f) => {
+    const tr = document.createElement("tr");
+    const cols = compact
+      ? [f.date, f.point_forecast, f.lower_80, f.upper_80]
+      : [f.date, "Forecast", f.point_forecast, f.lower_80, f.upper_80];
+    cols.forEach((val) => tr.appendChild(tdText(val)));
+    srBody.appendChild(tr);
+  });
+}
 
 function renderForecastChartIntoCanvas(canvasId, stateKey, srBodyId, detail, compact = false) {
-  const so = detail.stockout;
   const histTail = detail.history.slice(compact ? -21 : -45);
   const forecastPts = detail.forecast.daily_points;
-
-  const srBody = document.getElementById(srBodyId);
-  if (srBody) {
-    clearNode(srBody);
-    if (compact) {
-      forecastPts.forEach((f) => {
-        const tr = document.createElement("tr");
-        tr.appendChild(tdText(f.date));
-        tr.appendChild(tdText(f.point_forecast));
-        tr.appendChild(tdText(f.lower_80));
-        tr.appendChild(tdText(f.upper_80));
-        srBody.appendChild(tr);
-      });
-    } else {
-      histTail.forEach((h) => {
-        const tr = document.createElement("tr");
-        tr.appendChild(tdText(h.date));
-        tr.appendChild(tdText("Historical"));
-        tr.appendChild(tdText(h.qty));
-        tr.appendChild(tdText("--"));
-        tr.appendChild(tdText("--"));
-        srBody.appendChild(tr);
-      });
-      forecastPts.forEach((f) => {
-        const tr = document.createElement("tr");
-        tr.appendChild(tdText(f.date));
-        tr.appendChild(tdText("Forecast"));
-        tr.appendChild(tdText(f.point_forecast));
-        tr.appendChild(tdText(f.lower_80));
-        tr.appendChild(tdText(f.upper_80));
-        srBody.appendChild(tr);
-      });
-    }
-  }
+  populateChartSrTable(srBodyId, histTail, forecastPts, compact);
 
   if (typeof Chart === "undefined") return;
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  if (appState[stateKey]) {
-    appState[stateKey].destroy();
-  }
+  appState[stateKey]?.destroy();
 
   const labels = [...histTail.map((h) => h.date), ...forecastPts.map((f) => f.date)];
-  const histSeries = [...histTail.map((h) => h.qty), ...forecastPts.map(() => null)];
-  const fcSeries = [...histTail.map(() => null), ...forecastPts.map((f) => f.point_forecast)];
-  const upperSeries = [...histTail.map(() => null), ...forecastPts.map((f) => f.upper_80)];
-  const lowerSeries = [...histTail.map(() => null), ...forecastPts.map((f) => f.lower_80)];
-
-  const maxVal = Math.max(
-    10,
-    ...histTail.map((h) => h.qty),
-    ...forecastPts.map((f) => f.upper_80)
-  );
+  const maxVal = Math.max(10, ...histTail.map((h) => h.qty), ...forecastPts.map((f) => f.upper_80));
   const todayDate = histTail.length > 0 ? histTail[histTail.length - 1].date : null;
-  const todayMarkerSeries = labels.map((lbl) => (todayDate && lbl === todayDate ? maxVal : null));
-  const stockoutLineSeries = labels.map((lbl) =>
-    so.stockout_date && lbl === so.stockout_date ? maxVal : null
-  );
-
   const textColor = getCssToken("--text", "#f1f5f9");
   const gridColor = getCssToken("--chart-grid", "rgba(203, 213, 225, 0.18)");
-  const histColor = getCssToken("--chart-hist", "#38bdf8");
-  const fcColor = getCssToken("--chart-forecast", "#fb923c");
   const bandBorder = getCssToken("--chart-band-border", "rgba(251, 146, 60, 0.55)");
-  const bandBg = getCssToken("--chart-band-bg", "rgba(251, 146, 60, 0.18)");
-  const todayColor = getCssToken("--chart-today", "#2dd4bf");
-  const stockoutColor = getCssToken("--chart-stockout", "#f87171");
 
   appState[stateKey] = new Chart(canvas, {
     type: "line",
     data: {
       labels,
       datasets: [
-        {
-          label: "Historical Demand",
-          data: histSeries,
-          borderColor: histColor,
-          tension: 0.2,
-          pointRadius: compact ? 1 : 2,
-        },
-        {
-          label: "Upper 80% Band",
-          data: upperSeries,
-          borderColor: bandBorder,
-          backgroundColor: bandBg,
-          fill: "+1",
-          pointRadius: 0,
-        },
-        {
-          label: "Lower 80% Band",
-          data: lowerSeries,
-          borderColor: bandBorder,
-          fill: false,
-          pointRadius: 0,
-        },
-        {
-          label: "Point Forecast",
-          data: fcSeries,
-          borderColor: fcColor,
-          borderDash: [5, 4],
-          tension: 0.2,
-          pointRadius: compact ? 1 : 2,
-        },
-        {
-          label: "Today",
-          data: todayMarkerSeries,
-          type: "bar",
-          backgroundColor: todayColor,
-          barThickness: 3,
-        },
-        {
-          label: "Projected Stockout Day",
-          data: stockoutLineSeries,
-          type: "bar",
-          backgroundColor: stockoutColor,
-          barThickness: 4,
-        },
+        { label: "Historical Demand", data: [...histTail.map((h) => h.qty), ...forecastPts.map(() => null)], borderColor: getCssToken("--chart-hist", "#38bdf8"), tension: 0.2, pointRadius: compact ? 1 : 2 },
+        { label: "Upper 80% Band", data: [...histTail.map(() => null), ...forecastPts.map((f) => f.upper_80)], borderColor: bandBorder, backgroundColor: getCssToken("--chart-band-bg", "rgba(251, 146, 60, 0.18)"), fill: "+1", pointRadius: 0 },
+        { label: "Lower 80% Band", data: [...histTail.map(() => null), ...forecastPts.map((f) => f.lower_80)], borderColor: bandBorder, fill: false, pointRadius: 0 },
+        { label: "Point Forecast", data: [...histTail.map(() => null), ...forecastPts.map((f) => f.point_forecast)], borderColor: getCssToken("--chart-forecast", "#fb923c"), borderDash: [5, 4], tension: 0.2, pointRadius: compact ? 1 : 2 },
+        { label: "Today", data: labels.map((l) => (todayDate && l === todayDate ? maxVal : null)), type: "bar", backgroundColor: getCssToken("--chart-today", "#2dd4bf"), barThickness: 3 },
+        { label: "Projected Stockout Day", data: labels.map((l) => (detail.stockout.stockout_date && l === detail.stockout.stockout_date ? maxVal : null)), type: "bar", backgroundColor: getCssToken("--chart-stockout", "#f87171"), barThickness: 4 },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: {
-        legend: {
-          labels: { color: textColor },
-        },
-      },
+      plugins: { legend: { labels: { color: textColor } } },
       scales: {
-        x: {
-          ticks: { color: textColor, maxTicksLimit: compact ? 8 : 14 },
-          grid: { color: gridColor },
-        },
-        y: {
-          beginAtZero: true,
-          ticks: { color: textColor },
-          grid: { color: gridColor },
-        },
+        x: { ticks: { color: textColor, maxTicksLimit: compact ? 8 : 14 }, grid: { color: gridColor } },
+        y: { beginAtZero: true, ticks: { color: textColor }, grid: { color: gridColor } },
       },
     },
   });
@@ -1195,39 +977,20 @@ function renderStockoutsTable() {
   const fSearch = (document.getElementById("filter-stockout-search")?.value || "").trim().toLowerCase();
 
   const filtered = appState.stockouts.filter((item) => {
-    if (fFac && item.facility_id !== fFac) return false;
-    if (fMed && item.medicine_id !== fMed) return false;
-    if (fStatus && item.status !== fStatus) return false;
-    if (
-      fSearch &&
-      !`${item.facility_name} ${item.medicine_name} ${item.facility_id} ${item.medicine_id}`
-        .toLowerCase()
-        .includes(fSearch)
-    ) {
-      return false;
-    }
-    return true;
+    if ((fFac && item.facility_id !== fFac) || (fMed && item.medicine_id !== fMed) || (fStatus && item.status !== fStatus)) return false;
+    return !fSearch || `${item.facility_name} ${item.medicine_name} ${item.facility_id} ${item.medicine_id}`.toLowerCase().includes(fSearch);
   });
 
   const { key, asc } = appState.stockoutSort;
   const rows = [...filtered].sort((a, b) => {
-    let va = a[key];
-    let vb = b[key];
-    if (key === "days_to_stockout") {
-      va = va === null ? 9999 : va;
-      vb = vb === null ? 9999 : vb;
-    }
-    if (typeof va === "string" && typeof vb === "string") {
-      return asc ? va.localeCompare(vb) : vb.localeCompare(va);
-    }
+    let va = key === "days_to_stockout" && a[key] === null ? 9999 : a[key];
+    let vb = key === "days_to_stockout" && b[key] === null ? 9999 : b[key];
+    if (typeof va === "string" && typeof vb === "string") return asc ? va.localeCompare(vb) : vb.localeCompare(va);
     return asc ? Number(va) - Number(vb) : Number(vb) - Number(va);
   });
 
   document.getElementById("stockout-count-label").textContent = `${rows.length} pairs`;
-  if (rows.length === 0) {
-    renderEmptyRow(tbody, 9, "No stockout records match the selected filters.");
-    return;
-  }
+  if (rows.length === 0) return renderEmptyRow(tbody, 9, "No stockout records match the selected filters.");
 
   rows.forEach((item) => {
     const tr = document.createElement("tr");
@@ -1236,12 +999,8 @@ function renderStockoutsTable() {
     tr.appendChild(tdText(item.stock_on_hand, "On Hand"));
     tr.appendChild(tdText(item.in_transit_qty, "In Transit"));
     tr.appendChild(tdText(`${item.avg_daily_forecast}/day`, "Daily Forecast"));
-    tr.appendChild(
-      tdText(item.days_to_stockout === null ? ">30d" : `${item.days_to_stockout}d`, "Days to Stockout")
-    );
-    tr.appendChild(
-      tdText(`${Math.round(item.probability_within_lead_time * 100)}%`, "Lead-Time Risk")
-    );
+    tr.appendChild(tdText(item.days_to_stockout === null ? ">30d" : `${item.days_to_stockout}d`, "Days to Stockout"));
+    tr.appendChild(tdText(`${Math.round(item.probability_within_lead_time * 100)}%`, "Lead-Time Risk"));
 
     const statusTd = document.createElement("td");
     statusTd.setAttribute("data-label", "Status");
@@ -1270,19 +1029,11 @@ function wireStockoutSorting() {
   buttons.forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-sort-key");
-      if (appState.stockoutSort.key === key) {
-        appState.stockoutSort.asc = !appState.stockoutSort.asc;
-      } else {
-        appState.stockoutSort.key = key;
-        appState.stockoutSort.asc = true;
-      }
+      appState.stockoutSort.asc = appState.stockoutSort.key === key ? !appState.stockoutSort.asc : true;
+      appState.stockoutSort.key = key;
       buttons.forEach((b) => {
         const th = b.closest("th");
-        if (!th) return;
-        th.setAttribute(
-          "aria-sort",
-          b === btn ? (appState.stockoutSort.asc ? "ascending" : "descending") : "none"
-        );
+        if (th) th.setAttribute("aria-sort", b === btn ? (appState.stockoutSort.asc ? "ascending" : "descending") : "none");
       });
       renderStockoutsTable();
     });
@@ -1292,31 +1043,18 @@ function wireStockoutSorting() {
 async function loadStockoutDetailChart(facilityId, medicineId, showLoading = true) {
   appState.activeChartPair = { facilityId, medicineId };
   const summaryEl = document.getElementById("stockout-detail-summary");
-  if (showLoading) {
-    summaryEl.textContent = `Loading forecast for ${facilityId} / ${medicineId}...`;
-  }
+  if (showLoading) summaryEl.textContent = `Loading forecast for ${facilityId} / ${medicineId}...`;
 
   try {
     setError("");
-    const detail = await fetchJson(
-      `/api/predictions/${encodeURIComponent(facilityId)}/${encodeURIComponent(medicineId)}`
-    );
+    const detail = await fetchJson(`/api/predictions/${encodeURIComponent(facilityId)}/${encodeURIComponent(medicineId)}`);
     const so = detail.stockout;
-    const daysTxt =
-      so.days_to_stockout === null ? ">30 days" : `${pluralize(so.days_to_stockout, "day")} (${so.stockout_date})`;
-    const gapTxt =
-      so.stockout_gap_days > 0 ? `, Pre-arrival gap: ${pluralize(so.stockout_gap_days, "day")}` : "";
+    const daysTxt = so.days_to_stockout === null ? ">30 days" : `${pluralize(so.days_to_stockout, "day")} (${so.stockout_date})`;
+    const gapTxt = so.stockout_gap_days > 0 ? `, Pre-arrival gap: ${pluralize(so.stockout_gap_days, "day")}` : "";
     summaryEl.textContent =
       `${detail.facility.name} · ${detail.medicine.name} — On hand: ${so.stock_on_hand}, In transit: ${so.in_transit_qty}, ` +
       `Stockout: ${daysTxt}${gapTxt}, Status: ${so.status}, Forecast error (WAPE): ${detail.forecast.backtest_wape}% (MAE: ${detail.forecast.backtest_mae}).`;
-
-    renderForecastChartIntoCanvas(
-      "stockout-chart",
-      "stockoutChart",
-      "stockout-chart-sr-body",
-      detail,
-      false
-    );
+    renderForecastChartIntoCanvas("stockout-chart", "stockoutChart", "stockout-chart-sr-body", detail, false);
   } catch (err) {
     setError(`Failed to load forecast detail: ${err.message}`);
   }
@@ -1338,18 +1076,8 @@ function renderExpiryTab() {
   const fSearch = (document.getElementById("filter-expiry-search")?.value || "").trim().toLowerCase();
 
   const rows = appState.expiryRisks.risks.filter((r) => {
-    if (fFac && r.facility_id !== fFac) return false;
-    if (fMed && r.medicine_id !== fMed) return false;
-    if (fRisk && r.risk_level !== fRisk) return false;
-    if (
-      fSearch &&
-      !`${r.batch_id} ${r.facility_name} ${r.medicine_name} ${r.action_rationale}`
-        .toLowerCase()
-        .includes(fSearch)
-    ) {
-      return false;
-    }
-    return true;
+    if ((fFac && r.facility_id !== fFac) || (fMed && r.medicine_id !== fMed) || (fRisk && r.risk_level !== fRisk)) return false;
+    return !fSearch || `${r.batch_id} ${r.facility_name} ${r.medicine_name} ${r.action_rationale}`.toLowerCase().includes(fSearch);
   });
 
   const countLbl = document.getElementById("expiry-count-label");
@@ -1357,10 +1085,7 @@ function renderExpiryTab() {
 
   const tbody = document.getElementById("expiry-table-body");
   clearNode(tbody);
-  if (rows.length === 0) {
-    renderEmptyRow(tbody, 9, "No expiry batches match the selected filters.");
-    return;
-  }
+  if (rows.length === 0) return renderEmptyRow(tbody, 9, "No expiry batches match the selected filters.");
 
   rows.slice(0, 60).forEach((r) => {
     const tr = document.createElement("tr");
@@ -1371,12 +1096,10 @@ function renderExpiryTab() {
     tr.appendChild(tdText(`${r.days_to_expiry}d (${r.expiry_date})`, "Days to Expiry"));
     tr.appendChild(tdText(r.projected_waste_units, "Projected Waste"));
     tr.appendChild(tdText(fmtInr(r.waste_value), "Waste Value"));
-
     const riskTd = document.createElement("td");
     riskTd.setAttribute("data-label", "Risk Level");
     riskTd.appendChild(makeBadge(r.risk_level, r.risk_level));
     tr.appendChild(riskTd);
-
     tr.appendChild(tdText(`${r.recommended_action}: ${r.action_rationale}`, "Recommended Action"));
     tbody.appendChild(tr);
   });
@@ -1385,16 +1108,111 @@ function renderExpiryTab() {
 /* ---------- REDISTRIBUTION TAB & DIALOG ---------- */
 
 function openDecisionDialog(proposal, actionType) {
-  const dialog = document.getElementById("decision-dialog");
   appState.pendingDialog = { proposalId: proposal.id, actionType };
-
   document.getElementById("dialog-title").textContent =
     actionType === "approve" ? `Approve ${proposal.id}` : `Reject ${proposal.id}`;
   document.getElementById("dialog-subtitle").textContent =
     `${proposal.medicine_name}: ${pluralize(proposal.qty, "unit")} (${proposal.from_facility_name} → ${proposal.to_facility_name})`;
   document.getElementById("decision-approver").value = "";
   document.getElementById("decision-reason").value = "";
-  dialog.showModal();
+  document.getElementById("decision-dialog").showModal();
+}
+
+function buildProposalCard(prop) {
+  const card = document.createElement("article");
+  card.className = "proposal-card";
+
+  const head = document.createElement("div");
+  head.className = "proposal-card-head";
+  const title = document.createElement("h3");
+  title.textContent = `${prop.id}: ${prop.medicine_name}`;
+  head.appendChild(title);
+  head.appendChild(makeBadge(prop.status, prop.status));
+  card.appendChild(head);
+
+  const routeBox = document.createElement("div");
+  routeBox.className = "route-visual";
+  const lineSpan = document.createElement("span");
+  lineSpan.className = "route-line";
+  lineSpan.setAttribute("aria-hidden", "true");
+  const [srcSpan, transitSpan, dstSpan] = [prop.from_facility_id, `${prop.transit_days}d · ${prop.distance_km} km`, prop.to_facility_id].map((t) => {
+    const s = document.createElement("span");
+    s.textContent = t;
+    return s;
+  });
+  routeBox.append(srcSpan, lineSpan, transitSpan, dstSpan);
+  card.appendChild(routeBox);
+
+  const chips = document.createElement("div");
+  chips.className = "impact-chips";
+  [`${pluralize(prop.shortage_days_averted, "day")} averted`, `${pluralize(prop.waste_units_avoided, "unit")} saved`, `${fmtInr(prop.cost_saved)} saved`, `Score ${prop.impact_score}`]
+    .forEach((chipText) => {
+      const chip = document.createElement("span");
+      chip.className = "impact-chip";
+      chip.textContent = chipText;
+      chips.appendChild(chip);
+    });
+  card.appendChild(chips);
+
+  const ul = document.createElement("ul");
+  ul.className = "proposal-meta";
+  const metaLines = [`${prop.from_facility_name} → ${prop.to_facility_name}`, `Quantity: ${pluralize(prop.qty, "unit")} (Lots: ${prop.batch_ids.join(", ")})`];
+  if (prop.reviewed_by) metaLines.push(`Reviewed by ${prop.reviewed_by}: ${prop.review_reason}`);
+  metaLines.forEach((text) => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    ul.appendChild(li);
+  });
+  card.appendChild(ul);
+
+  if (prop.status === "PENDING_APPROVAL") {
+    const actions = document.createElement("div");
+    actions.className = "proposal-actions";
+    [["Approve", "btn btn-primary btn-sm", "approve"], ["Reject", "btn btn-danger btn-sm", "reject"]].forEach(([lbl, cls, action]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = cls;
+      btn.textContent = lbl;
+      btn.addEventListener("click", () => openDecisionDialog(prop, action));
+      actions.appendChild(btn);
+    });
+    card.appendChild(actions);
+  }
+  return card;
+}
+
+function renderAuditLogSection() {
+  const timeline = document.getElementById("audit-timeline");
+  clearNode(timeline);
+  if (appState.auditLog.length === 0) {
+    const li = document.createElement("li");
+    li.className = "muted-text";
+    li.textContent = "No approval or rejection decisions recorded yet in this session.";
+    timeline.appendChild(li);
+  } else {
+    appState.auditLog.slice(0, 6).forEach((entry) => {
+      const li = document.createElement("li");
+      li.className = "audit-timeline-item";
+      li.textContent = `${entry.timestamp} · ${entry.proposal_id} [${entry.action}] by ${entry.approver_name} — ${entry.reason}`;
+      timeline.appendChild(li);
+    });
+  }
+
+  const auditBody = document.getElementById("audit-log-body");
+  clearNode(auditBody);
+  appState.auditLog.forEach((entry) => {
+    const tr = document.createElement("tr");
+    tr.appendChild(tdText(entry.timestamp, "Timestamp"));
+    tr.appendChild(tdText(entry.proposal_id, "Proposal ID"));
+    const actTd = document.createElement("td");
+    actTd.setAttribute("data-label", "Action");
+    actTd.appendChild(makeBadge(entry.action, entry.action));
+    tr.appendChild(actTd);
+    tr.appendChild(tdText(entry.approver_name, "Approver"));
+    tr.appendChild(tdText(entry.reason, "Reason"));
+    tr.appendChild(tdText(entry.details, "Details"));
+    auditBody.appendChild(tr);
+  });
 }
 
 function renderRedistributionTab() {
@@ -1407,18 +1225,8 @@ function renderRedistributionTab() {
   const fSearch = (document.getElementById("filter-redist-search")?.value || "").trim().toLowerCase();
 
   const rows = appState.proposals.filter((p) => {
-    if (fFac && p.from_facility_id !== fFac && p.to_facility_id !== fFac) return false;
-    if (fMed && p.medicine_id !== fMed) return false;
-    if (fStatus && p.status !== fStatus) return false;
-    if (
-      fSearch &&
-      !`${p.id} ${p.medicine_name} ${p.from_facility_name} ${p.to_facility_name} ${p.batch_ids.join(" ")}`
-        .toLowerCase()
-        .includes(fSearch)
-    ) {
-      return false;
-    }
-    return true;
+    if ((fFac && p.from_facility_id !== fFac && p.to_facility_id !== fFac) || (fMed && p.medicine_id !== fMed) || (fStatus && p.status !== fStatus)) return false;
+    return !fSearch || `${p.id} ${p.medicine_name} ${p.from_facility_name} ${p.to_facility_name} ${p.batch_ids.join(" ")}`.toLowerCase().includes(fSearch);
   });
 
   if (rows.length === 0) {
@@ -1426,210 +1234,77 @@ function renderRedistributionTab() {
     empty.className = "empty-state";
     empty.textContent = "No redistribution proposals match the current filter.";
     grid.appendChild(empty);
-  }
-
-  rows.forEach((prop) => {
-    const card = document.createElement("article");
-    card.className = "proposal-card";
-
-    const head = document.createElement("div");
-    head.className = "proposal-card-head";
-    const title = document.createElement("h3");
-    title.textContent = `${prop.id}: ${prop.medicine_name}`;
-    head.appendChild(title);
-    head.appendChild(makeBadge(prop.status, prop.status));
-    card.appendChild(head);
-
-    const routeBox = document.createElement("div");
-    routeBox.className = "route-visual";
-    const srcSpan = document.createElement("span");
-    srcSpan.textContent = prop.from_facility_id;
-    const lineSpan = document.createElement("span");
-    lineSpan.className = "route-line";
-    lineSpan.setAttribute("aria-hidden", "true");
-    const transitSpan = document.createElement("span");
-    transitSpan.textContent = `${prop.transit_days}d · ${prop.distance_km} km`;
-    const dstSpan = document.createElement("span");
-    dstSpan.textContent = prop.to_facility_id;
-    routeBox.appendChild(srcSpan);
-    routeBox.appendChild(lineSpan);
-    routeBox.appendChild(transitSpan);
-    routeBox.appendChild(dstSpan);
-    card.appendChild(routeBox);
-
-    const chips = document.createElement("div");
-    chips.className = "impact-chips";
-    [
-      `${pluralize(prop.shortage_days_averted, "day")} averted`,
-      `${pluralize(prop.waste_units_avoided, "unit")} saved`,
-      `${fmtInr(prop.cost_saved)} saved`,
-      `Score ${prop.impact_score}`,
-    ].forEach((chipText) => {
-      const chip = document.createElement("span");
-      chip.className = "impact-chip";
-      chip.textContent = chipText;
-      chips.appendChild(chip);
-    });
-    card.appendChild(chips);
-
-    const ul = document.createElement("ul");
-    ul.className = "proposal-meta";
-    const metaLines = [
-      `${prop.from_facility_name} → ${prop.to_facility_name}`,
-      `Quantity: ${pluralize(prop.qty, "unit")} (Lots: ${prop.batch_ids.join(", ")})`,
-    ];
-    if (prop.reviewed_by) {
-      metaLines.push(`Reviewed by ${prop.reviewed_by}: ${prop.review_reason}`);
-    }
-    metaLines.forEach((text) => {
-      const li = document.createElement("li");
-      li.textContent = text;
-      ul.appendChild(li);
-    });
-    card.appendChild(ul);
-
-    if (prop.status === "PENDING_APPROVAL") {
-      const actions = document.createElement("div");
-      actions.className = "proposal-actions";
-
-      const approveBtn = document.createElement("button");
-      approveBtn.type = "button";
-      approveBtn.className = "btn btn-primary btn-sm";
-      approveBtn.textContent = "Approve";
-      approveBtn.addEventListener("click", () => openDecisionDialog(prop, "approve"));
-
-      const rejectBtn = document.createElement("button");
-      rejectBtn.type = "button";
-      rejectBtn.className = "btn btn-danger btn-sm";
-      rejectBtn.textContent = "Reject";
-      rejectBtn.addEventListener("click", () => openDecisionDialog(prop, "reject"));
-
-      actions.appendChild(approveBtn);
-      actions.appendChild(rejectBtn);
-      card.appendChild(actions);
-    }
-
-    grid.appendChild(card);
-  });
-
-  // Audit timeline + table
-  const timeline = document.getElementById("audit-timeline");
-  clearNode(timeline);
-  if (appState.auditLog.length === 0) {
-    const li = document.createElement("li");
-    li.className = "muted-text";
-    li.textContent = "No approval or rejection decisions recorded yet in this session.";
-    timeline.appendChild(li);
   } else {
-    appState.auditLog.slice(0, 6).forEach((entry) => {
-      const li = document.createElement("li");
-      li.className = "audit-timeline-item";
-      li.textContent =
-        `${entry.timestamp} · ${entry.proposal_id} [${entry.action}] by ${entry.approver_name} — ${entry.reason}`;
-      timeline.appendChild(li);
-    });
+    rows.forEach((prop) => grid.appendChild(buildProposalCard(prop)));
   }
-
-  const auditBody = document.getElementById("audit-log-body");
-  clearNode(auditBody);
-  appState.auditLog.forEach((entry) => {
-    const tr = document.createElement("tr");
-    tr.appendChild(tdText(entry.timestamp, "Timestamp"));
-    tr.appendChild(tdText(entry.proposal_id, "Proposal ID"));
-
-    const actTd = document.createElement("td");
-    actTd.setAttribute("data-label", "Action");
-    actTd.appendChild(makeBadge(entry.action, entry.action));
-    tr.appendChild(actTd);
-
-    tr.appendChild(tdText(entry.approver_name, "Approver"));
-    tr.appendChild(tdText(entry.reason, "Reason"));
-    tr.appendChild(tdText(entry.details, "Details"));
-    auditBody.appendChild(tr);
-  });
+  renderAuditLogSection();
 }
 
 /* ---------- PROCUREMENT TAB ---------- */
 
+function renderProcurementRecsTable(recs) {
+  const recBody = document.getElementById("procurement-table-body");
+  clearNode(recBody);
+  if (recs.length === 0) return renderEmptyRow(recBody, 10, "No procurement recommendations match the selected filters.");
+
+  recs.forEach((r) => {
+    const tr = document.createElement("tr");
+    tr.appendChild(tdText(r.id, "ID"));
+    tr.appendChild(tdText(r.facility_name, "Facility"));
+    tr.appendChild(makeMedicineCell(r.medicine_id, r.medicine_name, "Medicine"));
+    tr.appendChild(tdText(r.supplier_name, "Supplier"));
+    tr.appendChild(tdText(r.stock_on_hand, "On Hand"));
+    tr.appendChild(tdText(`${r.safety_stock} / ${r.reorder_point}`, "Safety / ROP"));
+    tr.appendChild(tdText(`${r.order_qty} ${r.unit}`, "Order Qty"));
+    tr.appendChild(tdText(fmtInr(r.estimated_cost), "Est. Cost (INR)"));
+    tr.appendChild(tdText(r.order_by_date, "Order By"));
+    const prioTd = document.createElement("td");
+    prioTd.setAttribute("data-label", "Priority");
+    prioTd.appendChild(makeBadge(r.priority, r.priority));
+    tr.appendChild(prioTd);
+    recBody.appendChild(tr);
+  });
+}
+
+function renderConsolidatedPoTable(pos) {
+  const poBody = document.getElementById("consolidated-po-body");
+  clearNode(poBody);
+  if (pos.length === 0) return renderEmptyRow(poBody, 7, "No consolidated purchase orders match the selected filters.");
+
+  pos.forEach((po) => {
+    const tr = document.createElement("tr");
+    tr.appendChild(tdText(po.po_reference, "PO Reference"));
+    tr.appendChild(tdText(po.supplier_name, "Supplier"));
+    tr.appendChild(tdText(po.medicine_name, "Medicine"));
+    tr.appendChild(tdText(`${po.total_order_qty} ${po.unit}`, "Total Qty"));
+    tr.appendChild(tdText(fmtInr(po.total_estimated_cost), "Total Cost (INR)"));
+    tr.appendChild(tdText(po.earliest_order_by_date, "Earliest Order By"));
+    const prioTd = document.createElement("td");
+    prioTd.setAttribute("data-label", "Priority");
+    prioTd.appendChild(makeBadge(po.highest_priority, po.highest_priority));
+    tr.appendChild(prioTd);
+    poBody.appendChild(tr);
+  });
+}
+
 function renderProcurementTab() {
   if (!appState.procurement) return;
-
   const fFac = document.getElementById("filter-proc-facility")?.value || "";
   const fMed = document.getElementById("filter-proc-medicine")?.value || "";
   const fPrio = document.getElementById("filter-proc-priority")?.value || "";
   const fSearch = (document.getElementById("filter-proc-search")?.value || "").trim().toLowerCase();
 
   const recs = appState.procurement.recommendations.filter((r) => {
-    if (fFac && r.facility_id !== fFac) return false;
-    if (fMed && r.medicine_id !== fMed) return false;
-    if (fPrio && r.priority !== fPrio) return false;
-    if (
-      fSearch &&
-      !`${r.id} ${r.facility_name} ${r.medicine_name} ${r.supplier_name}`.toLowerCase().includes(fSearch)
-    ) {
-      return false;
-    }
-    return true;
+    if ((fFac && r.facility_id !== fFac) || (fMed && r.medicine_id !== fMed) || (fPrio && r.priority !== fPrio)) return false;
+    return !fSearch || `${r.id} ${r.facility_name} ${r.medicine_name} ${r.supplier_name}`.toLowerCase().includes(fSearch);
   });
-
-  const recBody = document.getElementById("procurement-table-body");
-  clearNode(recBody);
-  if (recs.length === 0) {
-    renderEmptyRow(recBody, 10, "No procurement recommendations match the selected filters.");
-  } else {
-    recs.forEach((r) => {
-      const tr = document.createElement("tr");
-      tr.appendChild(tdText(r.id, "ID"));
-      tr.appendChild(tdText(r.facility_name, "Facility"));
-      tr.appendChild(makeMedicineCell(r.medicine_id, r.medicine_name, "Medicine"));
-      tr.appendChild(tdText(r.supplier_name, "Supplier"));
-      tr.appendChild(tdText(r.stock_on_hand, "On Hand"));
-      tr.appendChild(tdText(`${r.safety_stock} / ${r.reorder_point}`, "Safety / ROP"));
-      tr.appendChild(tdText(`${r.order_qty} ${r.unit}`, "Order Qty"));
-      tr.appendChild(tdText(fmtInr(r.estimated_cost), "Est. Cost (INR)"));
-      tr.appendChild(tdText(r.order_by_date, "Order By"));
-
-      const prioTd = document.createElement("td");
-      prioTd.setAttribute("data-label", "Priority");
-      prioTd.appendChild(makeBadge(r.priority, r.priority));
-      tr.appendChild(prioTd);
-      recBody.appendChild(tr);
-    });
-  }
-
-  const poBody = document.getElementById("consolidated-po-body");
-  clearNode(poBody);
   const pos = appState.procurement.consolidated_purchase_orders.filter((po) => {
-    if (fMed && po.medicine_id !== fMed) return false;
-    if (fPrio && po.highest_priority !== fPrio) return false;
-    if (
-      fSearch &&
-      !`${po.po_reference} ${po.supplier_name} ${po.medicine_name}`.toLowerCase().includes(fSearch)
-    ) {
-      return false;
-    }
-    return true;
+    if (fFac && !po.facility_lines.some((line) => line.facility_id === fFac)) return false;
+    if ((fMed && po.medicine_id !== fMed) || (fPrio && po.highest_priority !== fPrio)) return false;
+    return !fSearch || `${po.po_reference} ${po.supplier_name} ${po.medicine_name}`.toLowerCase().includes(fSearch);
   });
-
-  if (pos.length === 0) {
-    renderEmptyRow(poBody, 7, "No consolidated purchase orders match the selected filters.");
-  } else {
-    pos.forEach((po) => {
-      const tr = document.createElement("tr");
-      tr.appendChild(tdText(po.po_reference, "PO Reference"));
-      tr.appendChild(tdText(po.supplier_name, "Supplier"));
-      tr.appendChild(tdText(po.medicine_name, "Medicine"));
-      tr.appendChild(tdText(`${po.total_order_qty} ${po.unit}`, "Total Qty"));
-      tr.appendChild(tdText(fmtInr(po.total_estimated_cost), "Total Cost (INR)"));
-      tr.appendChild(tdText(po.earliest_order_by_date, "Earliest Order By"));
-
-      const prioTd = document.createElement("td");
-      prioTd.setAttribute("data-label", "Priority");
-      prioTd.appendChild(makeBadge(po.highest_priority, po.highest_priority));
-      tr.appendChild(prioTd);
-      poBody.appendChild(tr);
-    });
-  }
+  renderProcurementRecsTable(recs);
+  renderConsolidatedPoTable(pos);
 }
 
 /* ---------- ASK AI CHAT & EXPLANATION ---------- */
@@ -1639,7 +1314,6 @@ function appendChatBubble(role, text, sourceLabel = "") {
   if (!thread) return;
   const bubble = document.createElement("div");
   bubble.className = role === "user" ? "chat-bubble chat-bubble-user" : "chat-bubble chat-bubble-ai";
-
   if (sourceLabel) {
     const tagRow = document.createElement("div");
     tagRow.className = "badge-row";
@@ -1649,7 +1323,6 @@ function appendChatBubble(role, text, sourceLabel = "") {
     tagRow.appendChild(pill);
     bubble.appendChild(tagRow);
   }
-
   const p = document.createElement("p");
   p.textContent = text;
   bubble.appendChild(p);
@@ -1662,28 +1335,21 @@ function renderAiExplanation(resp) {
   const sourceBadge = document.getElementById("ai-source-badge");
   sourceBadge.textContent = srcLabel;
   sourceBadge.hidden = false;
-
-  const cachedBadge = document.getElementById("ai-cached-badge");
-  cachedBadge.hidden = !resp.cached;
-
+  document.getElementById("ai-cached-badge").hidden = !resp.cached;
   document.getElementById("ai-answer-summary").textContent = resp.summary;
   document.getElementById("ai-answer-body").hidden = false;
 
-  const whyList = document.getElementById("ai-why-list");
-  clearNode(whyList);
-  resp.why_shortage_may_occur.forEach((item) => {
-    const li = document.createElement("li");
-    li.textContent = item;
-    whyList.appendChild(li);
-  });
-
-  const facList = document.getElementById("ai-facilities-list");
-  clearNode(facList);
-  resp.affected_facilities.forEach((f) => {
-    const li = document.createElement("li");
-    li.textContent = f;
-    facList.appendChild(li);
-  });
+  const populateList = (elId, items) => {
+    const ul = document.getElementById(elId);
+    clearNode(ul);
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      li.textContent = item;
+      ul.appendChild(li);
+    });
+  };
+  populateList("ai-why-list", resp.why_shortage_may_occur);
+  populateList("ai-facilities-list", resp.affected_facilities);
 
   const actBody = document.getElementById("ai-actions-body");
   clearNode(actBody);
@@ -1695,14 +1361,8 @@ function renderAiExplanation(resp) {
     actBody.appendChild(tr);
   });
 
-  document.getElementById("ai-confidence-caveats").textContent =
-    `Confidence: ${resp.confidence.toUpperCase()} — ${resp.caveats}`;
-  document.getElementById("ai-facts-pre").textContent = JSON.stringify(
-    resp.facts_used || {},
-    null,
-    2
-  );
-
+  document.getElementById("ai-confidence-caveats").textContent = `Confidence: ${resp.confidence.toUpperCase()} — ${resp.caveats}`;
+  document.getElementById("ai-facts-pre").textContent = JSON.stringify(resp.facts_used || {}, null, 2);
   appendChatBubble("ai", resp.summary, srcLabel);
 }
 
@@ -1711,61 +1371,24 @@ function renderAiExplanation(resp) {
 function renderWhatIfDiff(res) {
   document.getElementById("what-if-summary").textContent =
     `Scenario for ${res.medicine_name} at ${res.facility_name}: ` +
-    `demand ${res.demand_change_pct >= 0 ? "+" : ""}${res.demand_change_pct}%, ` +
-    `supplier delay +${res.supplier_delay_days}d.`;
+    `demand ${res.demand_change_pct >= 0 ? "+" : ""}${res.demand_change_pct}%, supplier delay +${res.supplier_delay_days}d.`;
   document.getElementById("what-if-diff-wrap").hidden = false;
 
   const tbody = document.getElementById("what-if-diff-body");
   clearNode(tbody);
-
-  const bDays =
-    res.baseline_stockout.days_to_stockout === null ? ">30d" : `${res.baseline_stockout.days_to_stockout}d`;
-  const sDays =
-    res.simulated_stockout.days_to_stockout === null ? ">30d" : `${res.simulated_stockout.days_to_stockout}d`;
-  const daysDiff =
-    res.days_to_stockout_delta === null
-      ? "N/A"
-      : `${res.days_to_stockout_delta >= 0 ? "+" : ""}${res.days_to_stockout_delta}d`;
-
-  const bProb = `${Math.round(res.baseline_stockout.probability_within_lead_time * 100)}%`;
-  const sProb = `${Math.round(res.simulated_stockout.probability_within_lead_time * 100)}%`;
-  const pDelta = `${res.probability_delta >= 0 ? "+" : ""}${Math.round(res.probability_delta * 100)}%`;
-
+  const fmtSigned = (n, suffix = "") => `${n >= 0 ? "+" : ""}${n}${suffix}`;
+  const bDays = res.baseline_stockout.days_to_stockout === null ? ">30d" : `${res.baseline_stockout.days_to_stockout}d`;
+  const sDays = res.simulated_stockout.days_to_stockout === null ? ">30d" : `${res.simulated_stockout.days_to_stockout}d`;
+  const daysDiff = res.days_to_stockout_delta === null ? "N/A" : fmtSigned(res.days_to_stockout_delta, "d");
   const rows = [
     ["Days to Stockout", bDays, sDays, daysDiff],
-    [
-      "Stockout Status",
-      res.baseline_stockout.status,
-      res.simulated_stockout.status,
-      res.status_changed ? "Changed" : "Unchanged",
-    ],
-    ["Lead-Time Risk", bProb, sProb, pDelta],
-    [
-      "Medicine Transfers Count",
-      String(res.baseline_transfers_count),
-      String(res.simulated_transfers_count),
-      `${res.simulated_transfers_count - res.baseline_transfers_count >= 0 ? "+" : ""}${res.simulated_transfers_count - res.baseline_transfers_count}`,
-    ],
-    [
-      "Facility Transfer Qty",
-      String(res.baseline_transfer_qty),
-      String(res.simulated_transfer_qty),
-      `${res.simulated_transfer_qty - res.baseline_transfer_qty >= 0 ? "+" : ""}${res.simulated_transfer_qty - res.baseline_transfer_qty}`,
-    ],
-    [
-      "Procurement Order Qty",
-      String(res.baseline_order_qty),
-      String(res.simulated_order_qty),
-      `${res.order_qty_delta >= 0 ? "+" : ""}${res.order_qty_delta}`,
-    ],
-    [
-      "Estimated Order Cost",
-      fmtInr(res.baseline_estimated_cost),
-      fmtInr(res.simulated_estimated_cost),
-      `${res.cost_delta >= 0 ? "+" : "-"}${fmtInr(Math.abs(res.cost_delta))}`,
-    ],
+    ["Stockout Status", res.baseline_stockout.status, res.simulated_stockout.status, res.status_changed ? "Changed" : "Unchanged"],
+    ["Lead-Time Risk", `${Math.round(res.baseline_stockout.probability_within_lead_time * 100)}%`, `${Math.round(res.simulated_stockout.probability_within_lead_time * 100)}%`, fmtSigned(Math.round(res.probability_delta * 100), "%")],
+    ["Medicine Transfers Count", String(res.baseline_transfers_count), String(res.simulated_transfers_count), fmtSigned(res.simulated_transfers_count - res.baseline_transfers_count)],
+    ["Facility Transfer Qty", String(res.baseline_transfer_qty), String(res.simulated_transfer_qty), fmtSigned(res.simulated_transfer_qty - res.baseline_transfer_qty)],
+    ["Procurement Order Qty", String(res.baseline_order_qty), String(res.simulated_order_qty), fmtSigned(res.order_qty_delta)],
+    ["Estimated Order Cost", fmtInr(res.baseline_estimated_cost), fmtInr(res.simulated_estimated_cost), `${res.cost_delta >= 0 ? "+" : "-"}${fmtInr(Math.abs(res.cost_delta))}`],
   ];
-
   rows.forEach(([metric, baseVal, simVal, diffVal]) => {
     const tr = document.createElement("tr");
     tr.appendChild(tdText(metric, "Metric"));
@@ -1803,9 +1426,7 @@ async function loadDailyBriefing() {
     const srcBadge = document.getElementById("briefing-source-badge");
     srcBadge.textContent = data.source === "gemini" ? "Gemini" : "Rule-based";
     srcBadge.hidden = false;
-
-    const cacheBadge = document.getElementById("briefing-cached-badge");
-    cacheBadge.hidden = !data.cached;
+    document.getElementById("briefing-cached-badge").hidden = !data.cached;
 
     clearNode(listEl);
     data.bullets.forEach((bullet) => {
@@ -1822,17 +1443,9 @@ async function loadDailyBriefing() {
       listEl.appendChild(li);
     });
 
-    document.getElementById("briefing-facts-pre").textContent = JSON.stringify(
-      data.facts_used || {},
-      null,
-      2
-    );
+    document.getElementById("briefing-facts-pre").textContent = JSON.stringify(data.facts_used || {}, null, 2);
     document.getElementById("briefing-facts-details").hidden = false;
-    try {
-      updateAiStatusIndicator(await fetchJson("/api/ai/status"));
-    } catch (_ignored) {
-      updateAiStatusIndicator({ gemini_configured: data.source === "gemini", last_source: data.source });
-    }
+    await refreshAiStatusIndicator(data.source);
   } catch (err) {
     if (skelEl) skelEl.hidden = true;
     headlineEl.textContent = `Briefing unavailable: ${err.message}`;
@@ -1841,7 +1454,7 @@ async function loadDailyBriefing() {
   }
 }
 
-/* ---------- BOOTSTRAP, FILTER WIRING & REFRESH ---------- */
+/* ---------- BOOTSTRAP, FILTER WIRING & EVENT HANDLERS ---------- */
 
 async function refreshAllData() {
   setStatus("Loading supply intelligence data...");
@@ -1860,18 +1473,8 @@ async function refreshAllData() {
       fetchJson("/api/ai/status").catch(() => null),
     ]);
 
-  appState.facilities = facilities;
-  appState.medicines = medicines;
-  appState.riskOverview = riskOverview;
-  appState.stockouts = stockouts;
-  appState.expiryRisks = expiryRisks;
-  appState.proposals = proposals;
-  appState.auditLog = auditLog;
-  appState.procurement = procurement;
-
-  if (aiStatus) {
-    updateAiStatusIndicator(aiStatus);
-  }
+  Object.assign(appState, { facilities, medicines, riskOverview, stockouts, expiryRisks, proposals, auditLog, procurement });
+  if (aiStatus) updateAiStatusIndicator(aiStatus);
   updateLastUpdatedBadge();
 
   [
@@ -1917,8 +1520,7 @@ function renderAboutTab() {
       critTd.setAttribute("data-label", "Criticality");
       const critPill = document.createElement("span");
       critPill.className = m.criticality === "A" ? "med-pill med-pill-crit-a" : "med-pill";
-      const critLabel = m.criticality === "A" ? "Class A (Vital)" : m.criticality === "B" ? "Class B (Essential)" : "Class C (Supportive)";
-      critPill.textContent = critLabel;
+      critPill.textContent = m.criticality === "A" ? "Class A (Vital)" : m.criticality === "B" ? "Class B (Essential)" : "Class C (Supportive)";
       critTd.appendChild(critPill);
       tr.appendChild(critTd);
 
@@ -1946,63 +1548,66 @@ function renderAboutTab() {
 }
 
 function wireFilterControls() {
-  const filterGroups = [
+  [
     [["filter-stockout-facility", "filter-stockout-medicine", "filter-stockout-status", "filter-stockout-search"], renderStockoutsTable],
     [["filter-expiry-facility", "filter-expiry-medicine", "filter-expiry-risk", "filter-expiry-search"], renderExpiryTab],
     [["filter-redist-facility", "filter-redist-medicine", "filter-redist-status", "filter-redist-search"], renderRedistributionTab],
     [["filter-proc-facility", "filter-proc-medicine", "filter-proc-priority", "filter-proc-search"], renderProcurementTab],
-  ];
-  filterGroups.forEach(([ids, handler]) => {
-    ids.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.addEventListener("input", handler);
-    });
+  ].forEach(([ids, handler]) => {
+    ids.forEach((id) => document.getElementById(id)?.addEventListener("input", handler));
   });
 }
 
-async function initApp() {
-  wireThemeAndSidebar();
-  wireTabs();
-  wireStockoutSorting();
-  wireFilterControls();
+async function submitAiQuery({ endpoint, fetchOptions, buttonId, userBubble, busyStatus, doneStatus, failStatus, errPrefix }) {
+  const btn = document.getElementById(buttonId);
+  const typingEl = document.getElementById("ai-typing-indicator");
+  btn.disabled = true;
+  if (typingEl) typingEl.hidden = false;
+  setError("");
+  setStatus(busyStatus);
+  appendChatBubble("user", userBubble);
 
+  try {
+    const resp = await fetchJson(endpoint, fetchOptions);
+    renderAiExplanation(resp);
+    await refreshAiStatusIndicator(resp.source);
+    setStatus(doneStatus);
+  } catch (err) {
+    setError(`${errPrefix}: ${err.message}`);
+    setStatus(failStatus);
+  } finally {
+    if (typingEl) typingEl.hidden = true;
+    btn.disabled = false;
+  }
+}
+
+function wireOverviewAndDrawerControls() {
   document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const targetTabId = btn.getAttribute("data-jump-tab");
-      const tabEl = targetTabId ? document.getElementById(targetTabId) : null;
-      if (tabEl) {
-        activateTab(tabEl, true);
-      }
+      const tabEl = document.getElementById(btn.getAttribute("data-jump-tab") || "");
+      if (tabEl) activateTab(tabEl, true);
     });
   });
-
   document.querySelectorAll("[data-jump-target]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const targetId = btn.getAttribute("data-jump-target");
-      const targetEl = targetId ? document.getElementById(targetId) : null;
-      if (targetEl) {
-        targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-      }
+      document.getElementById(btn.getAttribute("data-jump-target") || "")
+        ?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
     });
   });
-
   document.getElementById("back-to-top-btn")?.addEventListener("click", () => {
     window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   });
-
-  document.getElementById("run-brief-analysis-btn").addEventListener("click", runBriefAnalysisWalkthrough);
-  document.getElementById("refresh-briefing-btn").addEventListener("click", () => {
+  document.getElementById("run-brief-analysis-btn")?.addEventListener("click", runBriefAnalysisWalkthrough);
+  document.getElementById("refresh-briefing-btn")?.addEventListener("click", () => {
     loadDailyBriefing();
     showToast("Refreshing daily pharmacist briefing...");
   });
-
   document.getElementById("wt-approve-btn")?.addEventListener("click", () => {
     if (appState.spotlightProposal) openDecisionDialog(appState.spotlightProposal, "approve");
   });
   document.getElementById("wt-reject-btn")?.addEventListener("click", () => {
     if (appState.spotlightProposal) openDecisionDialog(appState.spotlightProposal, "reject");
   });
-
   document.getElementById("drawer-close-btn")?.addEventListener("click", closePairDrawer);
   document.getElementById("drawer-backdrop")?.addEventListener("click", closePairDrawer);
   document.getElementById("drawer-open-tab-btn")?.addEventListener("click", () => {
@@ -2014,42 +1619,22 @@ async function initApp() {
     activateTab(document.getElementById("tab-stockouts"), true);
     loadStockoutDetailChart(facilityId, medicineId);
   });
+}
 
-  const errorRetryBtn = document.getElementById("error-retry-btn");
-  if (errorRetryBtn) {
-    errorRetryBtn.addEventListener("click", async () => {
-      try {
-        await refreshAllData();
-        await loadDailyBriefing();
-        showToast("Supply network refreshed.");
-      } catch (err) {
-        setError(`Retry failed: ${err.message}`);
-      }
-    });
-  }
-
+function wireAiAndSimulationForms() {
   const toggleMapListBtn = document.getElementById("toggle-map-list-btn");
-  toggleMapListBtn.addEventListener("click", () => {
+  toggleMapListBtn?.addEventListener("click", () => {
     const srBox = document.getElementById("map-sr-alternative");
-    const isExpanded = toggleMapListBtn.getAttribute("aria-pressed") === "true";
-    const nextExpanded = !isExpanded;
+    const nextExpanded = toggleMapListBtn.getAttribute("aria-pressed") !== "true";
     toggleMapListBtn.setAttribute("aria-pressed", String(nextExpanded));
     toggleMapListBtn.textContent = nextExpanded ? "Hide Text List" : "Show Text List";
-    if (nextExpanded) {
-      srBox.classList.remove("sr-only");
-      srBox.classList.add("map-text-list-visible");
-    } else {
-      srBox.classList.add("sr-only");
-      srBox.classList.remove("map-text-list-visible");
-    }
+    srBox.classList.toggle("sr-only", !nextExpanded);
+    srBox.classList.toggle("map-text-list-visible", nextExpanded);
   });
 
   const qInput = document.getElementById("ai-question-input");
   const qCount = document.getElementById("question-char-count");
-  qInput.addEventListener("input", () => {
-    qCount.textContent = `${qInput.value.length} / 500 characters`;
-  });
-
+  qInput?.addEventListener("input", () => { qCount.textContent = `${qInput.value.length} / 500 characters`; });
   document.querySelectorAll(".suggestion-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const q = chip.getAttribute("data-question") || "";
@@ -2059,120 +1644,30 @@ async function initApp() {
     });
   });
 
-  document.getElementById("ask-ai-form").addEventListener("submit", async (event) => {
+  document.getElementById("ask-ai-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const btn = document.getElementById("ask-ai-submit-btn");
-    const typingEl = document.getElementById("ai-typing-indicator");
     const question = qInput.value.trim();
     if (!question) return;
-
-    btn.disabled = true;
-    if (typingEl) typingEl.hidden = false;
-    setError("");
-    setStatus("Querying AI analyst...");
-    appendChatBubble("user", question);
-
-    try {
-      const resp = await fetchJson("/api/ai/ask", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
-      });
-      renderAiExplanation(resp);
-      try {
-        updateAiStatusIndicator(await fetchJson("/api/ai/status"));
-      } catch (_ignored) {
-        updateAiStatusIndicator({ gemini_configured: resp.source === "gemini", last_source: resp.source });
-      }
-      setStatus("AI response received.");
-    } catch (err) {
-      setError(`Ask AI failed: ${err.message}`);
-      setStatus("Ask AI failed.");
-    } finally {
-      if (typingEl) typingEl.hidden = true;
-      btn.disabled = false;
-    }
+    submitAiQuery({
+      endpoint: "/api/ai/ask",
+      fetchOptions: { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) },
+      buttonId: "ask-ai-submit-btn", userBubble: question,
+      busyStatus: "Querying AI analyst...", doneStatus: "AI response received.", failStatus: "Ask AI failed.", errPrefix: "Ask AI failed",
+    });
   });
 
-  document.getElementById("explain-pair-form").addEventListener("submit", async (event) => {
+  document.getElementById("explain-pair-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const fid = document.getElementById("ai-facility-select").value;
     const mid = document.getElementById("ai-medicine-select").value;
-    const btn = document.getElementById("explain-pair-btn");
-    const typingEl = document.getElementById("ai-typing-indicator");
-    btn.disabled = true;
-    if (typingEl) typingEl.hidden = false;
-    setError("");
-    setStatus(`Explaining ${fid} / ${mid}...`);
-    appendChatBubble("user", `Explain risk for ${fid} × ${mid}`);
-
-    try {
-      const resp = await fetchJson(`/api/ai/explain/${encodeURIComponent(fid)}/${encodeURIComponent(mid)}`);
-      renderAiExplanation(resp);
-      try {
-        updateAiStatusIndicator(await fetchJson("/api/ai/status"));
-      } catch (_ignored) {
-        updateAiStatusIndicator({ gemini_configured: resp.source === "gemini", last_source: resp.source });
-      }
-      setStatus(`Explanation loaded for ${fid} / ${mid}.`);
-    } catch (err) {
-      setError(`Explanation failed: ${err.message}`);
-      setStatus("Explanation failed.");
-    } finally {
-      if (typingEl) typingEl.hidden = true;
-      btn.disabled = false;
-    }
+    submitAiQuery({
+      endpoint: `/api/ai/explain/${encodeURIComponent(fid)}/${encodeURIComponent(mid)}`,
+      fetchOptions: undefined, buttonId: "explain-pair-btn", userBubble: `Explain risk for ${fid} × ${mid}`,
+      busyStatus: `Explaining ${fid} / ${mid}...`, doneStatus: `Explanation loaded for ${fid} / ${mid}.`, failStatus: "Explanation failed.", errPrefix: "Explanation failed",
+    });
   });
 
-  const dialog = document.getElementById("decision-dialog");
-  document.getElementById("decision-cancel-btn").addEventListener("click", () => {
-    appState.pendingDialog = null;
-    dialog.close();
-  });
-
-  document.getElementById("decision-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!appState.pendingDialog) return;
-    const { proposalId, actionType } = appState.pendingDialog;
-    const approverName = document.getElementById("decision-approver").value.trim();
-    const reason = document.getElementById("decision-reason").value.trim();
-    const confirmBtn = document.getElementById("decision-confirm-btn");
-    confirmBtn.disabled = true;
-    setError("");
-    setStatus(`Submitting ${actionType} for ${proposalId}...`);
-
-    try {
-      await fetchJson(
-        `/api/redistribution/proposals/${encodeURIComponent(proposalId)}/${actionType}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ approver_name: approverName, reason }),
-        }
-      );
-      dialog.close();
-      appState.pendingDialog = null;
-      await refreshAllData();
-      const stockFac = document.getElementById("stockout-facility-select").value;
-      const stockMed = document.getElementById("stockout-medicine-select").value;
-      if (stockFac && stockMed) {
-        await loadStockoutDetailChart(stockFac, stockMed);
-      }
-      if (!document.getElementById("brief-walkthrough").hidden) {
-        await runBriefAnalysisWalkthrough();
-      }
-      const msg = `Proposal ${proposalId} ${actionType}d and predictions refreshed.`;
-      setStatus(msg);
-      showToast(msg);
-    } catch (err) {
-      setError(`Decision failed: ${err.message}`);
-      setStatus("Decision failed.");
-    } finally {
-      confirmBtn.disabled = false;
-    }
-  });
-
-  document.getElementById("what-if-form").addEventListener("submit", async (event) => {
+  document.getElementById("what-if-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const btn = document.getElementById("run-what-if-btn");
     btn.disabled = true;
@@ -2199,31 +1694,82 @@ async function initApp() {
       btn.disabled = false;
     }
   });
+}
+
+function wireDecisionDialogAndRetry() {
+  const dialog = document.getElementById("decision-dialog");
+  document.getElementById("decision-cancel-btn")?.addEventListener("click", () => {
+    appState.pendingDialog = null;
+    dialog.close();
+  });
+
+  document.getElementById("decision-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!appState.pendingDialog) return;
+    const { proposalId, actionType } = appState.pendingDialog;
+    const approverName = document.getElementById("decision-approver").value.trim();
+    const reason = document.getElementById("decision-reason").value.trim();
+    const confirmBtn = document.getElementById("decision-confirm-btn");
+    confirmBtn.disabled = true;
+    setError("");
+    setStatus(`Submitting ${actionType} for ${proposalId}...`);
+    try {
+      await fetchJson(`/api/redistribution/proposals/${encodeURIComponent(proposalId)}/${actionType}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approver_name: approverName, reason }),
+      });
+      dialog.close();
+      appState.pendingDialog = null;
+      await refreshAllData();
+      const stockFac = document.getElementById("stockout-facility-select").value;
+      const stockMed = document.getElementById("stockout-medicine-select").value;
+      if (stockFac && stockMed) await loadStockoutDetailChart(stockFac, stockMed);
+      if (!document.getElementById("brief-walkthrough").hidden) await runBriefAnalysisWalkthrough();
+      const msg = `Proposal ${proposalId} ${actionType}d and predictions refreshed.`;
+      setStatus(msg);
+      showToast(msg);
+    } catch (err) {
+      setError(`Decision failed: ${err.message}`);
+      setStatus("Decision failed.");
+    } finally {
+      confirmBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("error-retry-btn")?.addEventListener("click", async () => {
+    try {
+      await refreshAllData();
+      await loadDailyBriefing();
+      showToast("Supply network refreshed.");
+    } catch (err) {
+      setError(`Retry failed: ${err.message}`);
+    }
+  });
+}
+
+async function initApp() {
+  wireThemeAndSidebar();
+  wireTabs();
+  wireStockoutSorting();
+  wireFilterControls();
+  wireOverviewAndDrawerControls();
+  wireAiAndSimulationForms();
+  wireDecisionDialogAndRetry();
 
   try {
     await refreshAllData();
     const stockFacSel = document.getElementById("stockout-facility-select");
     const stockMedSel = document.getElementById("stockout-medicine-select");
-    const aiFacSel = document.getElementById("ai-facility-select");
-    const aiMedSel = document.getElementById("ai-medicine-select");
-    const simFacSel = document.getElementById("sim-facility");
-    const simMedSel = document.getElementById("sim-medicine");
-
     [
       [stockFacSel, stockMedSel],
-      [aiFacSel, aiMedSel],
-      [simFacSel, simMedSel],
+      [document.getElementById("ai-facility-select"), document.getElementById("ai-medicine-select")],
+      [document.getElementById("sim-facility"), document.getElementById("sim-medicine")],
     ].forEach(([facEl, medEl]) => {
       populateSelect(facEl, appState.facilities, (f) => `${f.id} — ${f.name}`);
       populateSelect(medEl, appState.medicines, (m) => `${m.id} — ${m.name}`);
     });
-
-    stockFacSel.addEventListener("change", () =>
-      loadStockoutDetailChart(stockFacSel.value, stockMedSel.value)
-    );
-    stockMedSel.addEventListener("change", () =>
-      loadStockoutDetailChart(stockFacSel.value, stockMedSel.value)
-    );
+    stockFacSel.addEventListener("change", () => loadStockoutDetailChart(stockFacSel.value, stockMedSel.value));
+    stockMedSel.addEventListener("change", () => loadStockoutDetailChart(stockFacSel.value, stockMedSel.value));
 
     await loadStockoutDetailChart(stockFacSel.value, stockMedSel.value);
     await loadDailyBriefing();

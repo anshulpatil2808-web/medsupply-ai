@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MedSupply AI — Medicine Supply Intelligence</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -24,7 +24,7 @@
     crossorigin="anonymous"
     defer
   ></script>
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=4" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -216,15 +216,14 @@
           </button>
           <div class="topbar-titles">
             <h1>MedSupply AI</h1>
-            <p class="subtitle">Medicine Supply Intelligence, Stockout &amp; FEFO Expiry Optimization</p>
+            <p class="subtitle">Clinical Stockout &amp; FEFO Supply Intelligence</p>
           </div>
         </div>
 
         <div class="header-meta">
-          <span class="header-pill" id="active-view-pill" aria-label="Current section">View: Overview</span>
-          <span class="header-pill ai-pill-rules" id="ai-status-indicator" title="Checking AI backend status...">Rule-based fallback</span>
-          <span class="header-pill" id="last-updated-badge">Updated --</span>
           <span class="header-pill" aria-label="Data source notice">Simulated data</span>
+          <span class="header-pill ai-pill-rules" id="ai-status-indicator" title="Checking AI backend status...">Rule-based fallback</span>
+          <span class="header-meta-time" id="last-updated-badge">Updated --</span>
           <button
             type="button"
             id="theme-toggle-btn"
@@ -238,7 +237,7 @@
       </header>
 
       <main id="main-content" class="main-wrap" tabindex="-1">
-        <div id="live-status" class="status-banner" aria-live="polite" aria-atomic="true">
+        <div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true">
           <span>Initializing clinical supply network...</span>
         </div>
         <div id="error-banner" class="error-banner" role="alert" hidden>
@@ -248,29 +247,19 @@
 
         <!-- 1. OVERVIEW PANEL -->
         <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
-          <div class="section-header-bar">
-            <h2>Supply Network Overview</h2>
-          </div>
-
-          <div class="quick-jump-bar" aria-label="Quick navigation across sections">
-            <span class="quick-jump-label">Jump to:</span>
-            <button type="button" class="quick-jump-btn" data-jump-target="briefing-panel">Daily Briefing</button>
-            <button type="button" class="quick-jump-btn" data-jump-target="brief-spotlight-card">A/B/C Spotlight</button>
-            <button type="button" class="quick-jump-btn" data-jump-target="heatmap-card">Risk Heatmap</button>
-            <button type="button" class="quick-jump-btn" data-jump-target="map-card">Network Map</button>
-            <button type="button" class="quick-jump-btn" data-jump-tab="tab-ask-ai">Ask AI <span aria-hidden="true">→</span></button>
-            <button type="button" class="quick-jump-btn" data-jump-tab="tab-about">Formulary &amp; About <span aria-hidden="true">→</span></button>
-          </div>
-
-          <div class="hero-strip">
-            <div class="hero-copy">
-              <span class="hero-badge-icon" aria-hidden="true">
-                <svg class="icon icon-lg"><use href="#icon-pulse"></use></svg>
-              </span>
-              <p class="hero-problem">
-                <strong>Clinical Pharmacy Supply Challenge:</strong> Rural clinics run dry on essential antibiotics, ORS, and cold-chain insulin while neighbouring hubs let batches expire unused — MedSupply AI forecasts depletion early, routes FEFO surplus first, and explains every action with verified numbers.
-              </p>
+          <div class="overview-header">
+            <div>
+              <h2>Supply Network Overview</h2>
+              <p class="overview-lead">Live stockout forecasting, FEFO expiry mitigation, and constraints-aware transfers across 6 regional facilities.</p>
             </div>
+            <nav class="quick-jump-bar" aria-label="Quick navigation across overview sections">
+              <button type="button" class="quick-jump-btn" data-jump-target="briefing-panel">Briefing</button>
+              <button type="button" class="quick-jump-btn" data-jump-target="brief-spotlight-card">A/B/C Spotlight</button>
+              <button type="button" class="quick-jump-btn" data-jump-target="heatmap-card">Risk Heatmap</button>
+              <button type="button" class="quick-jump-btn" data-jump-target="map-card">Map</button>
+              <button type="button" class="quick-jump-btn" data-jump-tab="tab-ask-ai">Ask AI <span aria-hidden="true">→</span></button>
+              <button type="button" class="quick-jump-btn" data-jump-tab="tab-about">Formulary &amp; About <span aria-hidden="true">→</span></button>
+            </nav>
           </div>
 
           <div class="kpi-grid">
@@ -806,9 +795,9 @@
               <label for="filter-proc-priority">Priority</label>
               <select id="filter-proc-priority">
                 <option value="">All priorities</option>
-                <option value="IMMEDIATE">IMMEDIATE</option>
-                <option value="SOON">SOON</option>
-                <option value="ROUTINE">ROUTINE</option>
+                <option value="CRITICAL">CRITICAL</option>
+                <option value="HIGH">HIGH</option>
+                <option value="NORMAL">NORMAL</option>
               </select>
             </div>
             <div class="field-group">
@@ -1066,21 +1055,21 @@
                 <svg class="icon" aria-hidden="true"><use href="#icon-expiry"></use></svg>
                 <span>FEFO Lot Depletion &amp; Waste Prevention</span>
               </h3>
-              <p class="muted-text">Simulates First-Expired-First-Out consumption batch by batch against daily demand and aligns mitigation recommendations (`TRANSFER`, `USE_FIRST`, `RETURN_TO_SUPPLIER`, `PLAN_DISPOSAL`) directly with ranked transfer proposals.</p>
+              <p class="muted-text">Simulates First-Expired-First-Out consumption batch by batch against daily demand and aligns mitigation recommendations (<code>TRANSFER</code>, <code>USE_FIRST</code>, <code>RETURN_TO_SUPPLIER</code>, <code>PLAN_DISPOSAL</code>) directly with ranked transfer proposals.</p>
             </article>
             <article class="method-card">
               <h3>
                 <svg class="icon" aria-hidden="true"><use href="#icon-redistribution"></use></svg>
                 <span>Constraints-Aware Stock Redistribution</span>
               </h3>
-              <p class="muted-text">Matches deficit clinics with surplus/expiring donors ranked by criticality, urgency, shortage days averted, and waste saved — enforcing donor safety stocks, `2–8°C` cold-chain transit (`<= 1d`), vehicle load limits, and pack sizes.</p>
+              <p class="muted-text">Matches deficit clinics with surplus/expiring donors ranked by criticality, urgency, shortage days averted, and waste saved — enforcing donor safety stocks, 2–8°C cold-chain transit (<code>&le; 1d</code>), vehicle load limits, and pack sizes.</p>
             </article>
             <article class="method-card">
               <h3>
                 <svg class="icon" aria-hidden="true"><use href="#icon-ai"></use></svg>
                 <span>Grounded Gemini AI &amp; Rule Fallback</span>
               </h3>
-              <p class="muted-text">Invokes Google Gemini with strict Pydantic `response_schema`, numeric grounding verification against a SHA-256 fact sheet, prompt-injection defense, and full deterministic clinical fallback when no API key is set.</p>
+              <p class="muted-text">Invokes Google Gemini with strict Pydantic <code>response_schema</code>, numeric grounding verification against a SHA-256 fact sheet, prompt-injection defense, and full deterministic clinical fallback when no API key is set.</p>
             </article>
           </div>
 

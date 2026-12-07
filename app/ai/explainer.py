@@ -79,6 +79,7 @@ _RECOVERABLE_AI_ERRORS: tuple[type[Exception], ...] = (
 
 _MEDICINE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "antimalarial": ("MED-ARTL",),
+    "antimalarials": ("MED-ARTL",),
     "malaria": ("MED-ARTL",),
     "antibiotic": ("MED-AMOX", "MED-AZIT", "MED-CEFT"),
     "antibiotics": ("MED-AMOX", "MED-AZIT", "MED-CEFT"),
@@ -89,10 +90,12 @@ _MEDICINE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "dehydration": ("MED-ORS",),
     "diabetes": ("MED-INSU", "MED-METF"),
     "diabetic": ("MED-INSU", "MED-METF"),
+    "diabetics": ("MED-INSU", "MED-METF"),
     "glucose": ("MED-INSU", "MED-METF"),
     "blood sugar": ("MED-INSU", "MED-METF"),
     "asthma": ("MED-SALB",),
     "inhaler": ("MED-SALB",),
+    "inhalers": ("MED-SALB",),
     "respiratory": ("MED-SALB",),
     "bronchodilator": ("MED-SALB",),
     "maternal": ("MED-OXYT",),
@@ -380,10 +383,7 @@ def _collect_allowed_numbers(fact_sheet: dict[str, Any]) -> set[float]:
     raw_text = json.dumps(fact_sheet, default=str)
     allowed: set[float] = set()
     for token in _NUMBER_RE.findall(raw_text):
-        cleaned = token.replace(",", "")
-        if not cleaned:
-            continue
-        val = float(cleaned)
+        val = float(token.replace(",", ""))
         allowed.update({val, float(round(val)), round(val, 1), round(val, 2)})
         if 0.0 <= val <= 1.0:
             allowed.update({round(val * 100.0, 1), float(round(val * 100.0))})
@@ -394,10 +394,7 @@ def _texts_are_grounded(texts: list[str], fact_sheet: dict[str, Any]) -> bool:
     """Verify every numeric literal in `texts` exists in `fact_sheet`."""
     allowed = _collect_allowed_numbers(fact_sheet)
     for token in _NUMBER_RE.findall(" ".join(texts)):
-        cleaned = token.replace(",", "")
-        if not cleaned:
-            continue
-        num = float(cleaned)
+        num = float(token.replace(",", ""))
         if not any(abs(num - ref) <= 0.015 for ref in allowed):
             return False
     return True
@@ -606,15 +603,56 @@ def _build_matched_procurement(
     ][:8]
 
 
+def _build_topic_scope(store: SupplyStore, question: str) -> dict[str, Any] | None:
+    """Build expiry or procurement summary scope when an unmatched question asks about those topics."""
+    q_lower = question.lower()
+    if re.search(r"\b(expir\w*|waste|disposal|fefo)\b", q_lower):
+        expiry = evaluate_expiry_risks(store)
+        at_risk = [r for r in expiry.risks if r.projected_waste_units > 0][:6]
+        return {
+            "topic": "expiry",
+            "summary": expiry.summary.model_dump(),
+            "batches": [
+                {
+                    "batch_id": r.batch_id, "facility_name": r.facility_name, "medicine_name": r.medicine_name,
+                    "days_to_expiry": r.days_to_expiry, "waste_units": r.projected_waste_units,
+                    "waste_value": r.waste_value, "action": r.recommended_action, "target": r.transfer_target_facility_name,
+                }
+                for r in at_risk
+            ],
+        }
+    if re.search(r"\b(buy|purchase\w*|procure\w*|order\w*|replenish\w*)\b", q_lower):
+        proc = evaluate_procurement_recommendations(store)
+        return {
+            "topic": "procurement",
+            "total_recommendations": proc.total_recommendations,
+            "total_estimated_cost": proc.total_estimated_cost,
+            "items": [
+                {
+                    "id": r.id, "facility_name": r.facility_name, "medicine_name": r.medicine_name,
+                    "order_qty": r.order_qty, "unit": r.unit, "estimated_cost": r.estimated_cost,
+                    "order_by_date": r.order_by_date.isoformat(), "priority": r.priority,
+                }
+                for r in proc.recommendations[:6]
+            ],
+        }
+    return None
+
+
 def _attach_matched_query_scope(
     store: SupplyStore,
     fact_sheet: dict[str, Any],
     question: str,
 ) -> dict[str, Any]:
-    """Enrich ask fact sheet with exact records matching medicines/facilities named in `question`."""
+    """Enrich ask fact sheet with exact records matching medicines/facilities or topic named in `question`."""
     fac_ids, med_ids = _extract_query_targets(store, question)
     if not fac_ids and not med_ids:
-        return fact_sheet
+        topic_scope = _build_topic_scope(store, question)
+        if topic_scope is None:
+            return fact_sheet
+        enriched = dict(fact_sheet)
+        enriched["topic_scope"] = topic_scope
+        return enriched
 
     stockouts = evaluate_all_stockouts(store)
     risk_by_pair = {(r.facility_id, r.medicine_id): r for r in evaluate_risk_overview(store).items}
@@ -804,6 +842,66 @@ def _build_pair_deterministic(fact_sheet: dict[str, Any]) -> StructuredExplanati
     )
 
 
+def _build_expiry_topic_explanation(topic_scope: dict[str, Any]) -> StructuredExplanation:
+    """Build deterministic grounded answer for FEFO expiry and waste questions."""
+    s, batches = topic_scope["summary"], topic_scope.get("batches", [])
+    lead = batches[0] if batches else None
+    why = [
+        f"{b['batch_id']} ({b['medicine_name']} at {b['facility_name']}): {b['waste_units']} units at risk in {b['days_to_expiry']}d ({b['action']})."
+        for b in batches[:4]
+    ] or ["No batches currently project FEFO expiry waste."]
+    actions = [
+        RecommendedAction(
+            action=f"Execute {b['action']} for {b['batch_id']} ({b['waste_units']} units at {b['facility_name']}).",
+            expected_impact=f"Recovers up to ₹{b['waste_value']:,.2f} in expiring inventory.",
+            owner="District Supply Pharmacist",
+        )
+        for b in batches[:2]
+    ]
+    summary = (
+        f"Projected FEFO expiry waste across network: {s['total_projected_waste_units']} units (₹{s['total_projected_waste_value']:,.2f}), "
+        f"of which ₹{s['total_avoidable_waste_value']:,.2f} ({s['avoidance_rate_pct']}%) is avoidable."
+        + (f" Top exposure: {lead['batch_id']} ({lead['medicine_name']} at {lead['facility_name']})." if lead else "")
+    )
+    return StructuredExplanation(
+        summary=summary, why_shortage_may_occur=why,
+        affected_facilities=list(dict.fromkeys(b["facility_name"] for b in batches)) or ["All network facilities"],
+        recommended_actions=actions or [RecommendedAction(action="Continue FEFO shelf rotation.", expected_impact="Maintains low expiry waste.", owner="Facility Pharmacist")],
+        confidence="high", caveats="Generated deterministically from verified FEFO expiry calculations (no LLM call).",
+    )
+
+
+def _build_procurement_topic_explanation(topic_scope: dict[str, Any]) -> StructuredExplanation:
+    """Build deterministic grounded answer for purchasing and fallback order questions."""
+    items = topic_scope.get("items", [])
+    why = [
+        f"{p['id']}: {p['medicine_name']} at {p['facility_name']} — {p['order_qty']} {p['unit']} (priority {p['priority']}, by {p['order_by_date']})."
+        for p in items[:4]
+    ] or ["No fallback procurement orders are required after redistribution."]
+    actions = [
+        RecommendedAction(
+            action=f"Place {p['id']} for {p['order_qty']} {p['unit']} of {p['medicine_name']} at {p['facility_name']}.",
+            expected_impact=f"Covers residual deficit at ₹{p['estimated_cost']:,.2f} ({p['priority']} priority).",
+            owner="Procurement Officer",
+        )
+        for p in items[:3]
+    ]
+    return StructuredExplanation(
+        summary=f"Fallback procurement requires {topic_scope['total_recommendations']} supplier orders totaling ₹{topic_scope['total_estimated_cost']:,.2f} after redistribution.",
+        why_shortage_may_occur=why,
+        affected_facilities=list(dict.fromkeys(p["facility_name"] for p in items)) or ["All network facilities"],
+        recommended_actions=actions or [RecommendedAction(action="No supplier PO needed right now.", expected_impact="Redistribution covers near-term demand.", owner="Procurement Officer")],
+        confidence="high", caveats="Generated deterministically from verified procurement sizing (no LLM call).",
+    )
+
+
+def _build_topic_deterministic(topic_scope: dict[str, Any]) -> StructuredExplanation:
+    """Dispatch deterministic topic answers for expiry and procurement queries."""
+    if topic_scope.get("topic") == "expiry":
+        return _build_expiry_topic_explanation(topic_scope)
+    return _build_procurement_topic_explanation(topic_scope)
+
+
 def build_deterministic_explanation(
     fact_sheet: dict[str, Any],
     question: str | None = None,
@@ -812,6 +910,8 @@ def build_deterministic_explanation(
     _ = question
     if fact_sheet.get("matched_query_scope"):
         return _build_matched_query_deterministic(fact_sheet["matched_query_scope"])
+    if fact_sheet.get("topic_scope"):
+        return _build_topic_deterministic(fact_sheet["topic_scope"])
     if fact_sheet.get("scope") == "network_top_risks":
         return _build_network_deterministic(fact_sheet)
     return _build_pair_deterministic(fact_sheet)

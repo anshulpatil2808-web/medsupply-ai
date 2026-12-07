@@ -461,8 +461,6 @@ class AskRequest(BaseModel):
         cleaned = " ".join(_CTRL_RE.sub(" ", value).split()).strip()
         if len(cleaned) < 3:
             raise ValueError("Question must contain at least 3 non-control characters.")
-        if len(cleaned) > 500:
-            raise ValueError("Question must not exceed 500 characters.")
         return cleaned
 
 

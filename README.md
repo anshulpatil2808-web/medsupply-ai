@@ -113,7 +113,7 @@ Step-by-step live trace for **Medicine X (`MED-AMOX`)**:
 ## 7. Tech Stack & Google Services Used
 
 - **Backend**: Python 3.11 (container target), FastAPI, Pydantic v2, NumPy, pandas, `slowapi`, `python-dotenv`, `uvicorn`
-- **Frontend**: Plain HTML5, CSS3 (custom design system tokens, collapsible sidebar, dark/light theme toggle), Vanilla JS, Chart.js 4.4.7 & Leaflet 1.9.4 (CDN with SRI hashes, zero build step, `< 160 KB` total static assets)
+- **Frontend**: Plain HTML5, CSS3 (custom design system tokens, collapsible sidebar, dark/light theme toggle), Vanilla JS, Chart.js 4.4.7 & Leaflet 1.9.4 (CDN with SRI hashes, zero build step, `< 200 KB` total static assets)
 - **Testing**: `pytest`, `pytest-cov`, `httpx`
 - **Google Services**:
   - **Google Gemini API (`google-genai` SDK)**: Structured, grounded supply-chain explanations (`gemini-2.5-flash`)
@@ -144,7 +144,7 @@ Open `http://127.0.0.1:8080` (works fully **without** setting `GEMINI_API_KEY` v
 pytest -v
 ```
 
-Includes unit tests for every engine module, API integration tests, security/hardening tests, frontend accessibility/XSS checks, and deployment config tests (`>= 80%` coverage enforced by `pyproject.toml`).
+Includes unit tests for every engine module, API integration tests, security/hardening tests, frontend accessibility/XSS checks, and deployment config tests (`>= 90%` coverage enforced by `pyproject.toml`).
 
 ---
 

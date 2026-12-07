@@ -358,6 +358,8 @@ def _register_middleware_and_handlers(application: FastAPI, settings: Settings, 
         response.headers["Content-Security-Policy"] = DOCS_CSP_POLICY if request.url.path in ("/docs", "/redoc") else CSP_POLICY
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
 
@@ -380,6 +382,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     if STATIC_DIR.exists():
         application.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+        @application.get("/favicon.ico", include_in_schema=False)
+        def serve_favicon() -> Response:
+            """Return empty 204 so browser favicon probes never log 404s."""
+            return Response(status_code=204)
 
         @application.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:

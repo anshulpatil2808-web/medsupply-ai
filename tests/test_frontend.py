@@ -57,6 +57,9 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         assert "Critical stockout predictions" in html
         assert '<span aria-hidden="true">→</span>' in html
         assert '<span aria-hidden="true">↑</span>' in html
+        assert "IMMEDIATE" not in html
+        assert '<option value="NORMAL">NORMAL</option>' in html
+        assert "`" not in html
         assert "<strong>1. " not in html
         assert "<style" not in html.lower()
         assert 'style="' not in html.lower()
@@ -75,7 +78,10 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         css_text = client.get("/static/styles.css").text
         assert "filter: brightness" not in css_text
         assert "font-size: var(--text-xs);" in css_text
+        assert ".lvl-NORMAL" in css_text
         assert client.get("/static/app.js").status_code == 200
+        assert client.get("/favicon.ico").status_code == 204
+        assert "no-cache" in html_resp.headers.get("cache-control", "")
 
         static_total_bytes = sum(
             (ROOT_DIR / "static" / name).stat().st_size
@@ -96,6 +102,8 @@ def test_frontend_js_has_no_unsafe_dom_sinks() -> None:
     assert "fmtInr" in js_text
     assert "Forecast error (WAPE)" in js_text
     assert 'MEDIUM: "MED"' in js_text
+    assert 'NORMAL: "[●]"' in js_text
+    assert "IMMEDIATE:" not in js_text
     assert "trapDrawerFocus" in js_text
     assert '"aria-describedby", "heatmap-tooltip"' in js_text
 

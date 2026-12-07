@@ -532,3 +532,29 @@ def test_ai_fallback_reasons_status_tracker_and_empty_branches() -> None:
         client_factory=lambda _k: SimpleNamespace(models=GoodExplainModels()), status_tracker=tracker,
     )
     assert hit1.source == "gemini" and hit2.cached is True and tracker.snapshot().last_source == "gemini"
+
+    from app.ai.explainer import _create_gemini_client, genai
+
+    captured: dict[str, object] = {}
+
+    class DummySdkClient:
+        def __init__(self, *, api_key: str, http_options: object) -> None:
+            captured["api_key"] = api_key
+            captured["timeout"] = getattr(http_options, "timeout", None)
+
+    orig_client = genai.Client
+    genai.Client = DummySdkClient  # type: ignore[misc]
+    try:
+        _create_gemini_client("sdk-key", None, 4.5)
+    finally:
+        genai.Client = orig_client  # type: ignore[misc]
+    assert captured == {"api_key": "sdk-key", "timeout": 4500}
+
+    q_antimalarial = ask_supply_question(store, "Which facility runs out of antimalarials first?", gemini_api_key=None)
+    assert "Artemether-Lumefantrine" in q_antimalarial.summary
+
+    q_expiry = ask_supply_question(store, "What expires this month?", gemini_api_key=None)
+    assert "fefo expiry waste" in q_expiry.summary.lower() and "LOT-" in q_expiry.summary
+
+    q_buy = ask_supply_question(store, "What should we buy this week?", gemini_api_key=None)
+    assert "fallback procurement" in q_buy.summary.lower() and "PROC-" in " ".join(q_buy.why_shortage_may_occur)
