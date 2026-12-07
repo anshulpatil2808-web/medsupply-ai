@@ -217,3 +217,94 @@ def test_cache_eviction_and_proposal_error_routes() -> None:
             ).status_code
             == 409
         )
+
+
+def test_forecast_procurement_and_config_guard_branches(monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Exercise remaining guard clauses across config, store, forecast, redistribution, and procurement."""
+    import numpy as np
+    import pytest
+
+    from app.config import _parse_int, load_settings
+    from app.data.store import initialize_store
+    from app.engine.forecast import (
+        _estimate_weekday_indices,
+        _run_holt,
+        evaluate_facility_medicine,
+        simulate_what_if,
+    )
+    from app.engine.procurement import _compute_order_by_date, get_supplier_for_medicine
+    from app.engine.redistribution import compute_safety_stock, forecast_sum_over_days
+    from app.models import InTransitOrder, WhatIfRequest
+
+    assert _parse_int("0", default=10, minimum=1) == 1
+    env_file = tmp_path / ".env"
+    env_file.write_text("SIMULATION_SEED=99\n", encoding="utf-8")
+    monkeypatch.setenv("SIMULATION_SEED", "42")
+    monkeypatch.setattr("app.config.ENV_PATH", env_file)
+    assert load_settings().simulation_seed == 99
+
+    with pytest.raises(ValueError, match="horizon_days"):
+        forecast_demand([], horizon_days=0)
+    assert np.allclose(_estimate_weekday_indices(np.zeros(7), np.arange(7)), np.ones(7))
+    fitted, lvl, trnd = _run_holt(np.zeros(0), 0.2, 0.05)
+    assert len(fitted) == 0 and lvl == 0.0 and trnd == 0.0
+
+    ref = date(2026, 12, 5)
+    hist = [DailyConsumption(date=ref - timedelta(days=20 - i), facility_id="F", medicine_id="M", qty=4) for i in range(20)]
+    fc = forecast_demand(hist, horizon_days=10)
+    early_po = InTransitOrder(
+        po_id="PO-EARLY", facility_id="F", medicine_id="M", qty=50,
+        order_date=ref - timedelta(days=3), expected_arrival_date=ref,
+        days_until_arrival=1, supplier_name="Test",
+    )
+    pred_early = predict_stockout(stock_on_hand=10, in_transit=[early_po], forecast=fc, lead_time_days=4)
+    assert pred_early.days_to_stockout is None or pred_early.days_to_stockout >= 10
+    assert _compute_order_by_date(pred_early, 60, 0.0, 4, ref) == ref + timedelta(days=26)
+
+    store = initialize_store(seed=42)
+    assert store.get_proposal("REDIST-001") is not None
+    assert store.get_proposal("REDIST-999") is None
+    assert len(store.get_consumption(facility_id="FAC-A")) > 0
+    assert len(store.get_consumption(medicine_id="MED-AMOX")) > 0
+    with pytest.raises(KeyError):
+        evaluate_facility_medicine(store, "FAC-MISSING", "MED-AMOX")
+    custom_detail = evaluate_facility_medicine(store, "FAC-A", "MED-AMOX", horizon_days=15)
+    assert len(custom_detail.forecast.daily_points) == 15
+
+    assert compute_safety_stock(0.0, 1.0, 5) == 0
+    assert forecast_sum_over_days(fc, 0) == 0.0
+    assert forecast_sum_over_days(fc, 25) > forecast_sum_over_days(fc, 10)
+    insu = store.get_medicine("MED-INSU")
+    assert insu is not None and get_supplier_for_medicine(insu) == "ColdChain BioLogistics"
+
+    what_if_resp = simulate_what_if(
+        store,
+        WhatIfRequest(facility_id="FAC-B", medicine_id="MED-AMOX", demand_change_pct=50.0, supplier_delay_days=2),
+    )
+    assert what_if_resp.transfer_diff_summary
+
+    from app.engine.forecast import _ScenarioStoreView, _summarize_transfer_diffs
+    from app.main import _validate_optional_days
+    from app.models import RedistributionProposal
+
+    assert _validate_optional_days(None) is None
+    assert _validate_optional_days(7) == 7
+
+    past_po = early_po.model_copy(update={"expected_arrival_date": ref - timedelta(days=1)})
+    pred_past = predict_stockout(stock_on_hand=10, in_transit=[past_po], forecast=fc, lead_time_days=4)
+    assert pred_past.in_transit_qty == 50
+
+    sc_view = _ScenarioStoreView(
+        store, target_facility_id="FAC-A", target_medicine_id="MED-AMOX",
+        scaled_forecast=fc, supplier_delay_days=0,
+    )
+    assert sc_view.get_facility("FAC-A") is not None and sc_view.list_proposals(None) == []
+
+    p1 = RedistributionProposal(
+        id="R1", medicine_id="M1", medicine_name="Med", from_facility_id="FAC-B",
+        from_facility_name="B", to_facility_id="FAC-A", to_facility_name="A", qty=30,
+        batch_ids=["B1"], transit_days=1, distance_km=10.0, shortage_days_averted=5,
+        waste_units_avoided=0, cost_saved=30.0, impact_score=10.0, status="PENDING_APPROVAL",
+    )
+    diffs = _summarize_transfer_diffs([p1], [p1.model_copy(update={"qty": 20})], "tabs")
+    assert any("30 -> 20" in d for d in diffs)

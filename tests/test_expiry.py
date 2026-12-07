@@ -191,3 +191,45 @@ def test_expiry_risks_api_endpoint() -> None:
         assert body["summary"]["total_projected_waste_value"] > 0
         assert body["summary"]["total_avoidable_waste_value"] > 0
         assert body["summary"]["avoidance_rate_pct"] > 0
+
+
+def test_standalone_transfer_candidate_and_cold_chain_expiry() -> None:
+    """Exercise _find_best_transfer_candidate fallback across cold-chain and ambient constraints."""
+    from app.data.generator import SyntheticDataset, build_distance_matrix
+    from app.data.store import SupplyStore
+    from app.models import Facility, Medicine
+
+    ref = date(2026, 12, 5)
+    fac_src = Facility(id="FAC-S", name="Src", type="CHC", city="Pune", lat=18.52, lon=73.85, storage_capacity=10000, cold_chain_capable=True)
+    fac_amb = Facility(id="FAC-A", name="Amb", type="PHC", city="Lonavala", lat=18.75, lon=73.41, storage_capacity=10000, cold_chain_capable=False)
+    fac_far = Facility(id="FAC-FAR", name="Far", type="CHC", city="Satara", lat=15.00, lon=75.00, storage_capacity=10000, cold_chain_capable=True)
+    fac_near = Facility(id="FAC-N", name="Near", type="CHC", city="Pimpri", lat=18.55, lon=73.86, storage_capacity=10000, cold_chain_capable=True)
+
+    med_cold = Medicine(id="MED-C", name="Cold Vial", unit="vials", pack_size=10, unit_cost=50.0, cold_chain=True, lead_time_days=5, criticality="A")
+    med_reg = Medicine(id="MED-R", name="Ambient Tab", unit="tabs", pack_size=10, unit_cost=5.0, cold_chain=False, lead_time_days=5, criticality="A")
+
+    facilities = [fac_src, fac_amb, fac_far, fac_near]
+    hist = []
+    for fid in ("FAC-S", "FAC-A", "FAC-FAR", "FAC-N"):
+        for mid, qty in (("MED-C", 2 if fid == "FAC-S" else 10), ("MED-R", 2 if fid == "FAC-S" else 12)):
+            hist.extend(DailyConsumption(date=ref - timedelta(days=20 - i), facility_id=fid, medicine_id=mid, qty=qty) for i in range(20))
+
+    batches = [
+        InventoryBatch(batch_id="LOT-C1", facility_id="FAC-S", medicine_id="MED-C", qty=80, expiry_date=ref + timedelta(days=8), days_to_expiry=8),
+        InventoryBatch(batch_id="LOT-R1", facility_id="FAC-S", medicine_id="MED-R", qty=90, expiry_date=ref + timedelta(days=2), days_to_expiry=2),
+        InventoryBatch(batch_id="LOT-C2", facility_id="FAC-N", medicine_id="MED-C", qty=5, expiry_date=ref + timedelta(days=90), days_to_expiry=90),
+    ]
+    dataset = SyntheticDataset(
+        reference_date=ref, facilities=facilities, medicines=[med_cold, med_reg], batches=batches,
+        in_transit_orders=[], consumption_history=hist, distance_matrix=build_distance_matrix(facilities),
+        surge_event={"facility_id": "NONE", "medicine_id": "NONE", "start_day_index": 0, "multiplier": 1.0},
+    )
+    store = SupplyStore(seed=1, dataset=dataset)
+    # Clear pre-generated proposals to exercise standalone candidate discovery inside evaluate_expiry_risks
+    store._proposals.clear()
+    store.invalidate_caches()
+    resp = evaluate_expiry_risks(store)
+    by_id = {r.batch_id: r for r in resp.risks}
+    assert by_id["LOT-C1"].recommended_action == "TRANSFER"
+    assert by_id["LOT-C1"].transfer_target_facility_id == "FAC-N"
+    assert by_id["LOT-R1"].recommended_action == "PLAN_DISPOSAL"

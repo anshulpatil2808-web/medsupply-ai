@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import math
+from typing import Any
 
 import numpy as np
 
@@ -51,19 +52,34 @@ _FACILITY_TYPE_MULTIPLIER: dict[str, float] = {
     "PHC": 0.45,
 }
 
+_FACILITY_SPECS: tuple[dict[str, Any], ...] = (
+    {"id": "FAC-A", "name": "Facility A - Central District Hospital", "type": "district_hospital", "city": "Pune", "lat": 18.5204, "lon": 73.8567, "storage_capacity": 50000},
+    {"id": "FAC-B", "name": "Facility B - Pimpri CHC", "type": "CHC", "city": "Pimpri-Chinchwad", "lat": 18.6298, "lon": 73.7997, "storage_capacity": 25000},
+    {"id": "FAC-C", "name": "Facility C - Talegaon PHC", "type": "PHC", "city": "Talegaon", "lat": 18.7376, "lon": 73.6746, "storage_capacity": 12000},
+    {"id": "FAC-D", "name": "Facility D - Satara District Hospital", "type": "district_hospital", "city": "Satara", "lat": 17.6805, "lon": 74.0183, "storage_capacity": 45000},
+    {"id": "FAC-E", "name": "Facility E - Baramati CHC", "type": "CHC", "city": "Baramati", "lat": 18.1510, "lon": 74.5777, "storage_capacity": 22000},
+    {"id": "FAC-F", "name": "Facility F - Lonavala PHC", "type": "PHC", "city": "Lonavala", "lat": 18.7557, "lon": 73.4091, "storage_capacity": 10000, "cold_chain_capable": False},
+)
+
+_MEDICINE_SPECS: tuple[dict[str, Any], ...] = (
+    {"id": "MED-AMOX", "name": "Amoxicillin 500mg", "unit": "capsules", "pack_size": 10, "unit_cost": 3.50, "cold_chain": False, "lead_time_days": 5, "criticality": "A"},
+    {"id": "MED-PARA", "name": "Paracetamol 500mg", "unit": "tablets", "pack_size": 100, "unit_cost": 1.20, "cold_chain": False, "lead_time_days": 4, "criticality": "B"},
+    {"id": "MED-METF", "name": "Metformin 500mg", "unit": "tablets", "pack_size": 100, "unit_cost": 1.80, "cold_chain": False, "lead_time_days": 5, "criticality": "B"},
+    {"id": "MED-ORS", "name": "ORS Sachets", "unit": "sachets", "pack_size": 50, "unit_cost": 18.00, "cold_chain": False, "lead_time_days": 4, "criticality": "A"},
+    {"id": "MED-INSU", "name": "Insulin (Cold-Chain)", "unit": "vials", "pack_size": 10, "unit_cost": 380.00, "cold_chain": True, "lead_time_days": 7, "criticality": "A"},
+    {"id": "MED-OXYT", "name": "Oxytocin (Cold-Chain)", "unit": "ampoules", "pack_size": 10, "unit_cost": 32.00, "cold_chain": True, "lead_time_days": 6, "criticality": "A"},
+    {"id": "MED-CEFT", "name": "Ceftriaxone Inj 1g", "unit": "vials", "pack_size": 10, "unit_cost": 55.00, "cold_chain": False, "lead_time_days": 6, "criticality": "A"},
+    {"id": "MED-SALB", "name": "Salbutamol Inhaler", "unit": "inhalers", "pack_size": 10, "unit_cost": 145.00, "cold_chain": False, "lead_time_days": 5, "criticality": "A"},
+    {"id": "MED-AMLO", "name": "Amlodipine 5mg", "unit": "tablets", "pack_size": 100, "unit_cost": 1.50, "cold_chain": False, "lead_time_days": 5, "criticality": "C"},
+    {"id": "MED-AZIT", "name": "Azithromycin 500mg", "unit": "tablets", "pack_size": 30, "unit_cost": 19.00, "cold_chain": False, "lead_time_days": 5, "criticality": "B"},
+    {"id": "MED-IFA", "name": "Iron-Folic Acid", "unit": "tablets", "pack_size": 100, "unit_cost": 0.90, "cold_chain": False, "lead_time_days": 4, "criticality": "C"},
+    {"id": "MED-ARTL", "name": "Artemether-Lumefantrine", "unit": "blister_packs", "pack_size": 24, "unit_cost": 95.00, "cold_chain": False, "lead_time_days": 6, "criticality": "A"},
+)
+
 _MEDICINE_BASE_DEMAND: dict[str, float] = {
-    "MED-AMOX": 6.0,
-    "MED-PARA": 28.0,
-    "MED-METF": 16.0,
-    "MED-ORS": 10.0,
-    "MED-INSU": 4.0,
-    "MED-OXYT": 3.5,
-    "MED-CEFT": 5.0,
-    "MED-SALB": 4.5,
-    "MED-AMLO": 14.0,
-    "MED-AZIT": 7.5,
-    "MED-IFA": 24.0,
-    "MED-ARTL": 5.5,
+    "MED-AMOX": 6.0, "MED-PARA": 28.0, "MED-METF": 16.0, "MED-ORS": 10.0,
+    "MED-INSU": 4.0, "MED-OXYT": 3.5, "MED-CEFT": 5.0, "MED-SALB": 4.5,
+    "MED-AMLO": 14.0, "MED-AZIT": 7.5, "MED-IFA": 24.0, "MED-ARTL": 5.5,
 }
 
 _WEEKDAY_WEIGHTS: tuple[float, ...] = (1.15, 1.12, 1.05, 1.05, 1.10, 0.92, 0.65)
@@ -85,125 +101,19 @@ class SyntheticDataset:
 
 def build_facilities() -> list[Facility]:
     """Return the 6 simulated facilities including Facility A, B, and C from the brief."""
-    return [
-        Facility(
-            id="FAC-A",
-            name="Facility A - Central District Hospital",
-            type="district_hospital",
-            city="Pune",
-            lat=18.5204,
-            lon=73.8567,
-            storage_capacity=50000,
-        ),
-        Facility(
-            id="FAC-B",
-            name="Facility B - Pimpri CHC",
-            type="CHC",
-            city="Pimpri-Chinchwad",
-            lat=18.6298,
-            lon=73.7997,
-            storage_capacity=25000,
-        ),
-        Facility(
-            id="FAC-C",
-            name="Facility C - Talegaon PHC",
-            type="PHC",
-            city="Talegaon",
-            lat=18.7376,
-            lon=73.6746,
-            storage_capacity=12000,
-        ),
-        Facility(
-            id="FAC-D",
-            name="Facility D - Satara District Hospital",
-            type="district_hospital",
-            city="Satara",
-            lat=17.6805,
-            lon=74.0183,
-            storage_capacity=45000,
-        ),
-        Facility(
-            id="FAC-E",
-            name="Facility E - Baramati CHC",
-            type="CHC",
-            city="Baramati",
-            lat=18.1510,
-            lon=74.5777,
-            storage_capacity=22000,
-        ),
-        Facility(
-            id="FAC-F",
-            name="Facility F - Lonavala PHC",
-            type="PHC",
-            city="Lonavala",
-            lat=18.7557,
-            lon=73.4091,
-            storage_capacity=10000,
-            cold_chain_capable=False,
-        ),
-    ]
+    return [Facility(**spec) for spec in _FACILITY_SPECS]
 
 
 def build_medicines() -> list[Medicine]:
     """Return the 12 essential medicines tracked across the supply network."""
-    return [
-        Medicine(
-            id="MED-AMOX", name="Amoxicillin 500mg", unit="capsules", pack_size=10,
-            unit_cost=3.50, cold_chain=False, lead_time_days=5, criticality="A",
-        ),
-        Medicine(
-            id="MED-PARA", name="Paracetamol 500mg", unit="tablets", pack_size=100,
-            unit_cost=1.20, cold_chain=False, lead_time_days=4, criticality="B",
-        ),
-        Medicine(
-            id="MED-METF", name="Metformin 500mg", unit="tablets", pack_size=100,
-            unit_cost=1.80, cold_chain=False, lead_time_days=5, criticality="B",
-        ),
-        Medicine(
-            id="MED-ORS", name="ORS Sachets", unit="sachets", pack_size=50,
-            unit_cost=18.00, cold_chain=False, lead_time_days=4, criticality="A",
-        ),
-        Medicine(
-            id="MED-INSU", name="Insulin (Cold-Chain)", unit="vials", pack_size=10,
-            unit_cost=380.00, cold_chain=True, lead_time_days=7, criticality="A",
-        ),
-        Medicine(
-            id="MED-OXYT", name="Oxytocin (Cold-Chain)", unit="ampoules", pack_size=10,
-            unit_cost=32.00, cold_chain=True, lead_time_days=6, criticality="A",
-        ),
-        Medicine(
-            id="MED-CEFT", name="Ceftriaxone Inj 1g", unit="vials", pack_size=10,
-            unit_cost=55.00, cold_chain=False, lead_time_days=6, criticality="A",
-        ),
-        Medicine(
-            id="MED-SALB", name="Salbutamol Inhaler", unit="inhalers", pack_size=10,
-            unit_cost=145.00, cold_chain=False, lead_time_days=5, criticality="A",
-        ),
-        Medicine(
-            id="MED-AMLO", name="Amlodipine 5mg", unit="tablets", pack_size=100,
-            unit_cost=1.50, cold_chain=False, lead_time_days=5, criticality="C",
-        ),
-        Medicine(
-            id="MED-AZIT", name="Azithromycin 500mg", unit="tablets", pack_size=30,
-            unit_cost=19.00, cold_chain=False, lead_time_days=5, criticality="B",
-        ),
-        Medicine(
-            id="MED-IFA", name="Iron-Folic Acid", unit="tablets", pack_size=100,
-            unit_cost=0.90, cold_chain=False, lead_time_days=4, criticality="C",
-        ),
-        Medicine(
-            id="MED-ARTL", name="Artemether-Lumefantrine", unit="blister_packs", pack_size=24,
-            unit_cost=95.00, cold_chain=False, lead_time_days=6, criticality="A",
-        ),
-    ]
+    return [Medicine(**spec) for spec in _MEDICINE_SPECS]
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Compute great-circle distance in kilometers between two coordinates."""
     earth_radius_km = 6371.0
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
+    d_phi, d_lambda = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
     a = math.sin(d_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * (math.sin(d_lambda / 2.0) ** 2)
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
     return round(earth_radius_km * c, 2)
@@ -216,26 +126,14 @@ def build_distance_matrix(facilities: list[Facility]) -> list[FacilityDistance]:
         for dst in facilities:
             if src.id == dst.id:
                 entries.append(
-                    FacilityDistance(
-                        from_facility_id=src.id,
-                        to_facility_id=dst.id,
-                        distance_km=0.0,
-                        transit_hours=0.0,
-                        transit_days=0,
-                    )
+                    FacilityDistance(from_facility_id=src.id, to_facility_id=dst.id, distance_km=0.0, transit_hours=0.0, transit_days=0)
                 )
                 continue
             dist_km = haversine_km(src.lat, src.lon, dst.lat, dst.lon)
             transit_hours = round(dist_km / AVERAGE_TRANSIT_SPEED_KMH, 2)
             transit_days = max(1, int(math.ceil(transit_hours / OPERATING_HOURS_PER_DAY)))
             entries.append(
-                FacilityDistance(
-                    from_facility_id=src.id,
-                    to_facility_id=dst.id,
-                    distance_km=dist_km,
-                    transit_hours=transit_hours,
-                    transit_days=transit_days,
-                )
+                FacilityDistance(from_facility_id=src.id, to_facility_id=dst.id, distance_km=dist_km, transit_hours=transit_hours, transit_days=transit_days)
             )
     return entries
 
@@ -247,6 +145,28 @@ def _pair_base_demand(facility: Facility, medicine: Medicine) -> float:
     if facility.id == "FAC-A" and medicine.id == "MED-AMOX":
         return 1.25
     return _MEDICINE_BASE_DEMAND[medicine.id] * _FACILITY_TYPE_MULTIPLIER[facility.type]
+
+
+def _compute_daily_expected_demand(
+    *,
+    rng: np.random.Generator,
+    facility_id: str,
+    medicine_id: str,
+    base: float,
+    day_idx: int,
+    weekday: int,
+    trend_slope: float,
+    surge_start_offset: int,
+) -> float:
+    """Compute noisy daily Poisson rate incorporating weekday, seasonal, and surge effects."""
+    seasonal = (
+        1.0 + 0.85 * math.sin((day_idx - 60) / 55.0 * math.pi)
+        if medicine_id in ("MED-ORS", "MED-ARTL") and 60 <= day_idx <= 115
+        else 1.0
+    )
+    surge = 4.0 if facility_id == "FAC-A" and medicine_id == "MED-CEFT" and day_idx >= surge_start_offset else 1.0
+    noise = max(0.55, min(1.55, float(rng.normal(loc=1.0, scale=0.12))))
+    return max(0.5, base * _WEEKDAY_WEIGHTS[weekday] * (1.0 + trend_slope * day_idx) * seasonal * surge * noise)
 
 
 def _simulate_pair_consumption(
@@ -263,31 +183,16 @@ def _simulate_pair_consumption(
     min_qty = 0 if (facility.id == "FAC-A" and medicine.id == "MED-AMOX") else 1
     records: list[DailyConsumption] = []
     daily_qtys: list[int] = []
-
     for day_idx in range(history_days):
         current_date = reference_date - timedelta(days=history_days - day_idx)
-        weekday_factor = _WEEKDAY_WEIGHTS[current_date.weekday()]
-        trend_factor = 1.0 + trend_slope * day_idx
-        seasonal_factor = (
-            1.0 + 0.85 * math.sin((day_idx - 60) / 55.0 * math.pi)
-            if medicine.id in ("MED-ORS", "MED-ARTL") and 60 <= day_idx <= 115
-            else 1.0
+        mean_qty = _compute_daily_expected_demand(
+            rng=rng, facility_id=facility.id, medicine_id=medicine.id, base=base,
+            day_idx=day_idx, weekday=current_date.weekday(), trend_slope=trend_slope,
+            surge_start_offset=surge_start_offset,
         )
-        surge_factor = (
-            4.0
-            if facility.id == "FAC-A" and medicine.id == "MED-CEFT" and day_idx >= surge_start_offset
-            else 1.0
-        )
-        noise = max(0.55, min(1.55, float(rng.normal(loc=1.0, scale=0.12))))
-        mean_qty = max(0.5, base * weekday_factor * trend_factor * seasonal_factor * surge_factor * noise)
         qty = int(max(min_qty, rng.poisson(lam=mean_qty)))
         daily_qtys.append(qty)
-        records.append(
-            DailyConsumption(
-                date=current_date, facility_id=facility.id, medicine_id=medicine.id, qty=qty
-            )
-        )
-
+        records.append(DailyConsumption(date=current_date, facility_id=facility.id, medicine_id=medicine.id, qty=qty))
     return records, float(np.mean(daily_qtys[-30:]))
 
 
@@ -313,7 +218,6 @@ def _build_pair_lot_specs(
         cover_days = 36.0
     elif key == ("FAC-A", "MED-CEFT"):
         cover_days = 4.0
-
     total_qty = max(4, int(round(avg_daily * cover_days)))
     near_exp = key in {("FAC-D", "MED-INSU"), ("FAC-D", "MED-PARA"), ("FAC-E", "MED-METF")}
     first_qty = max(1, int(round(total_qty * 0.55)))
@@ -330,23 +234,62 @@ def _build_in_transit_orders(reference_date: date) -> list[InTransitOrder]:
     return [
         InTransitOrder(
             po_id="PO-2026-101", facility_id="FAC-D", medicine_id="MED-PARA", qty=200,
-            order_date=reference_date - timedelta(days=1),
-            expected_arrival_date=reference_date + timedelta(days=3),
+            order_date=reference_date - timedelta(days=1), expected_arrival_date=reference_date + timedelta(days=3),
             days_until_arrival=3, supplier_name="MedCore Pharma Distributors",
         ),
         InTransitOrder(
             po_id="PO-2026-102", facility_id="FAC-B", medicine_id="MED-ORS", qty=150,
-            order_date=reference_date - timedelta(days=2),
-            expected_arrival_date=reference_date + timedelta(days=2),
+            order_date=reference_date - timedelta(days=2), expected_arrival_date=reference_date + timedelta(days=2),
             days_until_arrival=2, supplier_name="HealthBridge Generics",
         ),
         InTransitOrder(
             po_id="PO-2026-103", facility_id="FAC-A", medicine_id="MED-CEFT", qty=80,
-            order_date=reference_date - timedelta(days=2),
-            expected_arrival_date=reference_date + timedelta(days=4),
+            order_date=reference_date - timedelta(days=2), expected_arrival_date=reference_date + timedelta(days=4),
             days_until_arrival=4, supplier_name="Apex Sterile Supplies",
         ),
     ]
+
+
+def _generate_network_consumption(
+    rng: np.random.Generator,
+    facilities: list[Facility],
+    medicines: list[Medicine],
+    history_days: int,
+    reference_date: date,
+    surge_start: int,
+) -> tuple[list[DailyConsumption], dict[tuple[str, str], float]]:
+    """Simulate full network daily demand series and return trailing 30d averages."""
+    history: list[DailyConsumption] = []
+    avg_demand: dict[tuple[str, str], float] = {}
+    for facility in facilities:
+        for medicine in medicines:
+            series, avg = _simulate_pair_consumption(rng, facility, medicine, history_days, reference_date, surge_start)
+            history.extend(series)
+            avg_demand[(facility.id, medicine.id)] = avg
+    return history, avg_demand
+
+
+def _generate_network_batches(
+    rng: np.random.Generator,
+    facilities: list[Facility],
+    medicines: list[Medicine],
+    avg_demand: dict[tuple[str, str], float],
+    reference_date: date,
+) -> list[InventoryBatch]:
+    """Generate lot-tracked FEFO inventory batches across all facilities and medicines."""
+    batches: list[InventoryBatch] = []
+    batch_seq = 1
+    for facility in facilities:
+        for medicine in medicines:
+            for qty, dte in _build_pair_lot_specs(rng, facility, medicine, avg_demand[(facility.id, medicine.id)]):
+                batches.append(
+                    InventoryBatch(
+                        batch_id=f"LOT-{batch_seq:04d}", facility_id=facility.id, medicine_id=medicine.id,
+                        qty=qty, expiry_date=reference_date + timedelta(days=dte), days_to_expiry=dte,
+                    )
+                )
+                batch_seq += 1
+    return batches
 
 
 def generate_synthetic_dataset(
@@ -358,48 +301,17 @@ def generate_synthetic_dataset(
     rng = np.random.default_rng(seed)
     facilities = build_facilities()
     medicines = build_medicines()
-    distance_matrix = build_distance_matrix(facilities)
     surge_start = history_days - 7
-
-    consumption_history: list[DailyConsumption] = []
-    avg_demand: dict[tuple[str, str], float] = {}
-    for facility in facilities:
-        for medicine in medicines:
-            series, avg = _simulate_pair_consumption(
-                rng, facility, medicine, history_days, reference_date, surge_start
-            )
-            consumption_history.extend(series)
-            avg_demand[(facility.id, medicine.id)] = avg
-
-    batches: list[InventoryBatch] = []
-    batch_seq = 1
-    for facility in facilities:
-        for medicine in medicines:
-            for qty, dte in _build_pair_lot_specs(
-                rng, facility, medicine, avg_demand[(facility.id, medicine.id)]
-            ):
-                batches.append(
-                    InventoryBatch(
-                        batch_id=f"LOT-{batch_seq:04d}",
-                        facility_id=facility.id,
-                        medicine_id=medicine.id,
-                        qty=qty,
-                        expiry_date=reference_date + timedelta(days=dte),
-                        days_to_expiry=dte,
-                    )
-                )
-                batch_seq += 1
-
+    consumption_history, avg_demand = _generate_network_consumption(
+        rng, facilities, medicines, history_days, reference_date, surge_start,
+    )
     return SyntheticDataset(
         reference_date=reference_date,
         facilities=facilities,
         medicines=medicines,
-        batches=batches,
+        batches=_generate_network_batches(rng, facilities, medicines, avg_demand, reference_date),
         in_transit_orders=_build_in_transit_orders(reference_date),
         consumption_history=consumption_history,
-        distance_matrix=distance_matrix,
-        surge_event={
-            "facility_id": "FAC-A", "medicine_id": "MED-CEFT",
-            "start_day_index": surge_start, "multiplier": 4.0,
-        },
+        distance_matrix=build_distance_matrix(facilities),
+        surge_event={"facility_id": "FAC-A", "medicine_id": "MED-CEFT", "start_day_index": surge_start, "multiplier": 4.0},
     )

@@ -377,3 +377,158 @@ def test_daily_ai_briefing_mocked_gemini_fallback_and_endpoint() -> None:
         assert body["source"] == "rules"
         assert len(body["bullets"]) == 5
         assert "top_risks" in body["facts_used"]
+
+
+def test_ai_fallback_reasons_status_tracker_and_empty_branches() -> None:
+    """Exercise timeout, empty, invalid JSON, ungrounded, API error fallbacks, and empty templates."""
+    from app.ai.explainer import (
+        AIStatusTracker,
+        build_deterministic_briefing,
+        build_deterministic_explanation,
+    )
+
+    tracker = AIStatusTracker(gemini_configured=False, model="gemini-2.5-flash")
+    assert tracker.snapshot().last_fallback_reason == "missing key"
+    tracker.record_gemini()
+    snap = tracker.snapshot()
+    assert snap.gemini_configured is True and snap.last_source == "gemini" and snap.last_fallback_reason is None
+
+    store = initialize_store(seed=42)
+
+    class TimeoutModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            raise TimeoutError("timed out")
+
+    r_to = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k",
+        client_factory=lambda _k: SimpleNamespace(models=TimeoutModels()), status_tracker=tracker,
+    )
+    assert r_to.source == "rules" and tracker.snapshot().last_fallback_reason == "timeout"
+
+    class EmptyModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(text="   ")
+
+    r_empty = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k",
+        client_factory=lambda _k: SimpleNamespace(models=EmptyModels()), status_tracker=tracker,
+    )
+    assert r_empty.source == "rules" and tracker.snapshot().last_fallback_reason == "invalid JSON"
+
+    class ApiErrorModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            raise RuntimeError("transient service unavailable")
+
+    r_api_err = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k",
+        client_factory=lambda _k: SimpleNamespace(models=ApiErrorModels()), status_tracker=tracker,
+    )
+    assert r_api_err.source == "rules" and tracker.snapshot().last_fallback_reason == "API error"
+
+    class InvalidJsonModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(text="{not valid json")
+
+    r_bad_json = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k",
+        client_factory=lambda _k: SimpleNamespace(models=InvalidJsonModels()), status_tracker=tracker,
+    )
+    assert r_bad_json.source == "rules" and tracker.snapshot().last_fallback_reason == "invalid JSON"
+
+    class UngroundedBriefModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                text=json.dumps({"headline": "Risk 999999", "bullets": ["1", "2", "3", "4", "5"]})
+            )
+
+    r_brief = generate_daily_briefing(
+        store, gemini_api_key="k",
+        client_factory=lambda _k: SimpleNamespace(models=UngroundedBriefModels()), status_tracker=tracker,
+    )
+    assert r_brief.source == "rules" and tracker.snapshot().last_fallback_reason == "ungrounded numbers"
+
+    # Ask targeting valid ID match with clean deduplication & procurement-free / empty edges
+    matched_q = ask_supply_question(store, "Check FAC-A MED-AMOX and FAC-B MED-AMOX stock", gemini_api_key=None)
+    assert "Amoxicillin" in matched_q.summary
+
+    empty_match_exp = build_deterministic_explanation({"matched_query_scope": {"facility_ids": ["FAC-A"], "matched_items": []}})
+    assert "no active inventory pairs" in empty_match_exp.summary.lower()
+
+    empty_net_exp = build_deterministic_explanation(
+        {
+            "scope": "network_top_risks",
+            "network_summary": {
+                "critical_count": 0, "high_count": 0, "total_evaluated": 72,
+                "average_risk_score": 10.0, "procurement_recommendations_count": 0, "procurement_total_cost": 0.0,
+            },
+            "top_risks": [], "top_transfers": [],
+        }
+    )
+    assert empty_net_exp.recommended_actions[0].owner == "Inventory Lead"
+
+    clean_pair_exp = build_deterministic_explanation(
+        {
+            "scope": "facility_medicine",
+            "facility": {"name": "Facility X"},
+            "medicine": {"name": "Drug X", "unit": "tabs", "lead_time_days": 5, "criticality": "A"},
+            "inventory": {"stock_on_hand": 100},
+            "forecast": {"avg_daily_forecast": 2.0, "days_to_stockout": None, "status": "OK"},
+            "anomalies": [{"date": "2026-12-01", "qty": 10, "z_score": 3.5}],
+            "expiring_batches": [{"batch_id": "LOT-1", "projected_waste_units": 5, "days_to_expiry": 10}],
+            "proposed_transfers": [],
+            "procurement_recommendation": {"id": "PROC-1", "order_qty": 20, "order_by_date": "2026-12-10", "estimated_cost": 50.0},
+            "risk": {"risk_score": 15.0, "risk_level": "LOW"},
+        }
+    )
+    assert any("PROC-1" in a.action for a in clean_pair_exp.recommended_actions)
+
+    empty_brief = build_deterministic_briefing(
+        {
+            "reference_date": "2026-12-05",
+            "network_summary": {
+                "critical_count": 0, "high_count": 0, "total_evaluated": 72,
+                "average_risk_score": 5.0, "pending_transfers_count": 0,
+                "procurement_recommendations_count": 0, "procurement_total_cost": 0.0,
+            },
+            "top_risks": [], "top_transfers": [],
+        }
+    )
+    assert len(empty_brief.bullets) == 5
+    assert "No critical facility-medicine shortages flagged today" in empty_brief.bullets[1]
+    assert "No pending inter-facility transfers require review" in empty_brief.bullets[3]
+
+    from app.ai.explainer import _build_matched_actions, _build_pair_actions
+
+    ceft_exp = explain_facility_medicine(store, "FAC-A", "MED-CEFT", gemini_api_key=None)
+    assert "PROC-" in " ".join(a.action for a in ceft_exp.recommended_actions)
+    token_ask = ask_supply_question(store, "Check paracetamol supply", gemini_api_key=None)
+    assert "Paracetamol" in token_ask.summary
+    assert _build_matched_actions([], [])[0].owner == "Facility Pharmacist"
+    assert _build_pair_actions({"proposed_transfers": [], "procurement_recommendation": None}, {"unit": "tabs"}, ["Fac"])[0].owner == "Facility Pharmacist"
+
+    gemini_cache = ExplanationCache()
+
+    class GoodExplainModels:
+        def generate_content(self, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "summary": "Facility A holds 5 capsules of Amoxicillin 500mg.",
+                        "why_shortage_may_occur": ["Current stock 5 is critical."],
+                        "affected_facilities": ["Facility A"],
+                        "recommended_actions": [{"action": "Review stock", "expected_impact": "Covers demand", "owner": "Pharmacist"}],
+                        "confidence": "high",
+                        "caveats": "Grounded test.",
+                    }
+                )
+            )
+
+    hit1 = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k", cache=gemini_cache,
+        client_factory=lambda _k: SimpleNamespace(models=GoodExplainModels()), status_tracker=tracker,
+    )
+    hit2 = explain_facility_medicine(
+        store, "FAC-A", "MED-AMOX", gemini_api_key="k", cache=gemini_cache,
+        client_factory=lambda _k: SimpleNamespace(models=GoodExplainModels()), status_tracker=tracker,
+    )
+    assert hit1.source == "gemini" and hit2.cached is True and tracker.snapshot().last_source == "gemini"

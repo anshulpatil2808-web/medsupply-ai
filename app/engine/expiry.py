@@ -16,6 +16,7 @@ from app.models import (
     Facility,
     InventoryBatch,
     Medicine,
+    RedistributionProposal,
 )
 
 if TYPE_CHECKING:
@@ -34,10 +35,7 @@ def simulate_fefo_batches(
     forecast: DemandForecast,
 ) -> dict[str, tuple[int, int]]:
     """Simulate day-by-day FEFO consumption across batches for one facility-medicine."""
-    active = sorted(
-        [b for b in batches if b.qty > 0],
-        key=lambda b: (b.days_to_expiry, b.batch_id),
-    )
+    active = sorted([b for b in batches if b.qty > 0], key=lambda b: (b.days_to_expiry, b.batch_id))
     if not active:
         return {}
 
@@ -51,10 +49,7 @@ def simulate_fefo_batches(
     max_day = max((b.days_to_expiry for b in active), default=0)
     points = forecast.daily_points
     for day in range(1, max_day + 1):
-        demand_left = max(
-            0.0,
-            points[day - 1].point_forecast if day <= len(points) else forecast.avg_daily_forecast,
-        )
+        demand_left = max(0.0, points[day - 1].point_forecast if day <= len(points) else forecast.avg_daily_forecast)
         for b in active:
             if b.days_to_expiry >= day and remaining[b.batch_id] > 0.0 and demand_left > 0.0:
                 used = min(remaining[b.batch_id], demand_left)
@@ -87,41 +82,21 @@ def recommend_expiry_action(
         target_id, target_name, absorbable = transfer_candidate
         saved = min(projected_waste_units, absorbable)
         avoided = round(saved * unit_cost, 2)
-        return (
-            "TRANSFER",
-            avoided,
-            target_id,
-            target_name,
-            f"Redistribute {saved} excess units to {target_name}, which can consume them before expiry in {days_to_expiry}d (avoids ₹{avoided:,.2f} waste).",
-        )
+        msg = f"Redistribute {saved} excess units to {target_name}, which can consume them before expiry in {days_to_expiry}d (avoids ₹{avoided:,.2f} waste)."
+        return ("TRANSFER", avoided, target_id, target_name, msg)
 
     if days_to_expiry >= 7 and consumed_before_expiry >= max(1, int(0.15 * qty)):
         avoided = round(waste_value * 0.5, 2)
-        return (
-            "USE_FIRST",
-            avoided,
-            None,
-            None,
-            f"Prioritise FEFO dispensing and therapeutic substitution locally over the remaining {days_to_expiry} days to recover up to ₹{avoided:,.2f}.",
-        )
+        msg = f"Prioritise FEFO dispensing and therapeutic substitution locally over the remaining {days_to_expiry} days to recover up to ₹{avoided:,.2f}."
+        return ("USE_FIRST", avoided, None, None, msg)
 
     if supplier_return_allowed and not cold_chain and days_to_expiry >= 10:
         avoided = round(waste_value * 0.8, 2)
-        return (
-            "RETURN_TO_SUPPLIER",
-            avoided,
-            None,
-            None,
-            f"Initiate supplier return/credit authorization for {projected_waste_units} unopened units ({days_to_expiry}d left; recovers ~₹{avoided:,.2f}).",
-        )
+        msg = f"Initiate supplier return/credit authorization for {projected_waste_units} unopened units ({days_to_expiry}d left; recovers ~₹{avoided:,.2f})."
+        return ("RETURN_TO_SUPPLIER", avoided, None, None, msg)
 
-    return (
-        "PLAN_DISPOSAL",
-        0.0,
-        None,
-        None,
-        f"Schedule compliant pharmaceutical disposal for {projected_waste_units} units expiring in {days_to_expiry}d (₹{waste_value:,.2f} unavoidable waste).",
-    )
+    msg = f"Schedule compliant pharmaceutical disposal for {projected_waste_units} units expiring in {days_to_expiry}d (₹{waste_value:,.2f} unavoidable waste)."
+    return ("PLAN_DISPOSAL", 0.0, None, None, msg)
 
 
 def _find_best_transfer_candidate(
@@ -139,9 +114,7 @@ def _find_best_transfer_candidate(
     for other_fid, other_fac in facilities.items():
         if other_fid == source_fid:
             continue
-        if medicine.cold_chain and not (
-            facilities[source_fid].cold_chain_capable and other_fac.cold_chain_capable
-        ):
+        if medicine.cold_chain and not (facilities[source_fid].cold_chain_capable and other_fac.cold_chain_capable):
             continue
         transit = store.get_transit_info(source_fid, other_fid)
         transit_days = transit.transit_days if transit else 1
@@ -180,16 +153,14 @@ def _build_expiry_summary(risks: list[ExpiryBatchRisk]) -> ExpiryRisksSummary:
     )
 
 
-def evaluate_expiry_risks(store: SupplyStore) -> ExpiryRisksResponse:
-    """Evaluate FEFO expiry risks and prioritized mitigation actions across all batches."""
-    if store._expiry_cache is not None:
-        return store._expiry_cache
-
-    facilities = {f.id: f for f in store.list_facilities()}
-    medicines = {m.id: m for m in store.list_medicines()}
+def _index_batches_and_forecasts(
+    store: SupplyStore,
+    facilities: dict[str, Facility],
+    medicines: dict[str, Medicine],
+) -> tuple[dict[tuple[str, str], list[InventoryBatch]], dict[tuple[str, str], int], dict[tuple[str, str], DemandForecast]]:
+    """Index active batches, pair stock totals, and 30-day demand forecasts."""
     stock_totals: dict[tuple[str, str], int] = defaultdict(int)
     batches_by_pair: dict[tuple[str, str], list[InventoryBatch]] = defaultdict(list)
-
     for b in store.get_inventory():
         batches_by_pair[(b.facility_id, b.medicine_id)].append(b)
         stock_totals[(b.facility_id, b.medicine_id)] += b.qty
@@ -203,16 +174,80 @@ def evaluate_expiry_risks(store: SupplyStore) -> ExpiryRisksResponse:
                 if cached_fc is not None
                 else forecast_demand(store.get_consumption(facility_id=fid, medicine_id=mid), horizon_days=30)
             )
+    return batches_by_pair, stock_totals, forecasts
 
-    active_proposals = [
-        p
-        for p in store.list_proposals()
-        if p.status in ("PENDING_APPROVAL", "APPROVED")
-    ]
-    proposals_by_batch: dict[str, list] = defaultdict(list)
-    for prop in active_proposals:
-        for bid in prop.batch_ids:
-            proposals_by_batch[bid].append(prop)
+
+def _index_active_proposals_by_batch(store: SupplyStore) -> dict[str, list[RedistributionProposal]]:
+    """Group pending and approved redistribution proposals by source batch ID."""
+    proposals_by_batch: dict[str, list[RedistributionProposal]] = defaultdict(list)
+    for prop in store.list_proposals():
+        if prop.status in ("PENDING_APPROVAL", "APPROVED"):
+            for bid in prop.batch_ids:
+                proposals_by_batch[bid].append(prop)
+    return proposals_by_batch
+
+
+def _format_aligned_proposal_transfer(
+    lot: InventoryBatch,
+    medicine: Medicine,
+    waste_units: int,
+    matching: list[RedistributionProposal],
+) -> tuple[ExpiryAction, float, str | None, str | None, str]:
+    """Build TRANSFER mitigation action aligned with active redistribution proposals."""
+    primary = matching[0]
+    waste_saved = sum(p.waste_units_avoided for p in matching)
+    saved_units = min(waste_units, waste_saved if waste_saved > 0 else sum(p.qty for p in matching))
+    avoided = round(saved_units * medicine.unit_cost, 2)
+    plan_parts = [f"{p.id}: {p.qty} units -> {p.to_facility_name}" for p in matching]
+    rationale = (
+        f"Aligned with redistribution proposals ({'; '.join(plan_parts)}); "
+        f"saves {saved_units} expiring units before expiry in {lot.days_to_expiry}d (avoids ₹{avoided:,.2f} waste)."
+    )
+    return ("TRANSFER", avoided, primary.to_facility_id, primary.to_facility_name, rationale)
+
+
+def _resolve_batch_mitigation(
+    *,
+    store: SupplyStore,
+    lot: InventoryBatch,
+    fid: str,
+    medicine: Medicine,
+    consumed: int,
+    waste_units: int,
+    matching: list[RedistributionProposal],
+    facilities: dict[str, Facility],
+    forecasts: dict[tuple[str, str], DemandForecast],
+    stock_totals: dict[tuple[str, str], int],
+) -> tuple[ExpiryAction, float, str | None, str | None, str]:
+    """Choose proposal-aligned transfer mitigation or stand-alone expiry recommendation."""
+    if waste_units > 0 and matching:
+        return _format_aligned_proposal_transfer(lot, medicine, waste_units, matching)
+
+    candidate = (
+        _find_best_transfer_candidate(
+            store=store, source_fid=fid, medicine=medicine, days_to_expiry=lot.days_to_expiry,
+            facilities=facilities, forecasts=forecasts, stock_totals=stock_totals,
+        )
+        if waste_units > 0
+        else None
+    )
+    return recommend_expiry_action(
+        qty=lot.qty, days_to_expiry=lot.days_to_expiry, consumed_before_expiry=consumed,
+        projected_waste_units=waste_units, unit_cost=medicine.unit_cost,
+        cold_chain=medicine.cold_chain, supplier_return_allowed=not medicine.cold_chain,
+        transfer_candidate=candidate,
+    )
+
+
+def evaluate_expiry_risks(store: SupplyStore) -> ExpiryRisksResponse:
+    """Evaluate FEFO expiry risks and prioritized mitigation actions across all batches."""
+    if store._expiry_cache is not None:
+        return store._expiry_cache
+
+    facilities = {f.id: f for f in store.list_facilities()}
+    medicines = {m.id: m for m in store.list_medicines()}
+    batches_by_pair, stock_totals, forecasts = _index_batches_and_forecasts(store, facilities, medicines)
+    proposals_by_batch = _index_active_proposals_by_batch(store)
 
     risks: list[ExpiryBatchRisk] = []
     for (fid, mid), lot_list in batches_by_pair.items():
@@ -220,47 +255,18 @@ def evaluate_expiry_risks(store: SupplyStore) -> ExpiryRisksResponse:
         fefo = simulate_fefo_batches(lot_list, forecasts[(fid, mid)])
         for lot in lot_list:
             consumed, waste_units = fefo.get(lot.batch_id, (lot.qty, 0))
-            matching = proposals_by_batch.get(lot.batch_id, [])
-            if waste_units > 0 and matching:
-                primary = matching[0]
-                waste_saved_from_proposals = sum(p.waste_units_avoided for p in matching)
-                saved_units = min(
-                    waste_units,
-                    waste_saved_from_proposals if waste_saved_from_proposals > 0 else sum(p.qty for p in matching),
-                )
-                avoided = round(saved_units * medicine.unit_cost, 2)
-                action: ExpiryAction = "TRANSFER"
-                target_id = primary.to_facility_id
-                target_name = primary.to_facility_name
-                plan_parts = [f"{p.id}: {p.qty} units -> {p.to_facility_name}" for p in matching]
-                rationale = (
-                    f"Aligned with redistribution proposals ({'; '.join(plan_parts)}); "
-                    f"saves {saved_units} expiring units before expiry in {lot.days_to_expiry}d "
-                    f"(avoids ₹{avoided:,.2f} waste)."
-                )
-            else:
-                candidate = (
-                    _find_best_transfer_candidate(
-                        store=store, source_fid=fid, medicine=medicine, days_to_expiry=lot.days_to_expiry,
-                        facilities=facilities, forecasts=forecasts, stock_totals=stock_totals,
-                    )
-                    if waste_units > 0
-                    else None
-                )
-                action, avoided, target_id, target_name, rationale = recommend_expiry_action(
-                    qty=lot.qty, days_to_expiry=lot.days_to_expiry, consumed_before_expiry=consumed,
-                    projected_waste_units=waste_units, unit_cost=medicine.unit_cost,
-                    cold_chain=medicine.cold_chain, supplier_return_allowed=not medicine.cold_chain,
-                    transfer_candidate=candidate,
-                )
+            action, avoided, target_id, target_name, rationale = _resolve_batch_mitigation(
+                store=store, lot=lot, fid=fid, medicine=medicine, consumed=consumed,
+                waste_units=waste_units, matching=proposals_by_batch.get(lot.batch_id, []),
+                facilities=facilities, forecasts=forecasts, stock_totals=stock_totals,
+            )
             risks.append(
                 ExpiryBatchRisk(
                     batch_id=lot.batch_id, facility_id=fid, facility_name=facility.name,
                     medicine_id=mid, medicine_name=medicine.name, qty=lot.qty,
                     expiry_date=lot.expiry_date, days_to_expiry=lot.days_to_expiry,
                     projected_units_consumed_before_expiry=consumed, projected_waste_units=waste_units,
-                    waste_value=round(waste_units * medicine.unit_cost, 2),
-                    avoidable_waste_value=avoided,
+                    waste_value=round(waste_units * medicine.unit_cost, 2), avoidable_waste_value=avoided,
                     risk_level=classify_expiry_risk(lot.days_to_expiry, waste_units),
                     recommended_action=action, transfer_target_facility_id=target_id,
                     transfer_target_facility_name=target_name, action_rationale=rationale,

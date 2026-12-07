@@ -38,7 +38,13 @@ def test_security_headers_and_csp_on_responses() -> None:
             assert resp.headers["x-content-type-options"] == "nosniff"
             assert resp.headers["referrer-policy"] == "strict-origin-when-cross-origin"
             assert resp.headers["x-frame-options"] == "DENY"
+            assert "permissions-policy" in resp.headers
             assert "geolocation=()" in resp.headers["permissions-policy"]
+            assert resp.headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
+            assert resp.headers["cross-origin-opener-policy"] == "same-origin"
+            assert resp.headers["x-permitted-cross-domain-policies"] == "none"
+            if path.startswith("/api/"):
+                assert resp.headers["cache-control"] == "no-store"
 
         gzip_resp = client.get(
             "/api/predictions/stockouts",
@@ -94,10 +100,22 @@ def test_404_on_unknown_facility_and_422_on_bad_params() -> None:
             assert "detail" in r.json()
 
         assert client.get("/api/consumption?days=365").status_code == 200
+        assert client.get("/api/consumption?days=%20").status_code == 200
+        assert client.get("/api/consumption?facility_id=FAC-A").status_code == 200
+        assert client.get("/api/consumption?medicine_id=MED-AMOX").status_code == 200
         assert client.get("/api/consumption?days=0").status_code == 422
         assert client.get("/api/consumption?days=366").status_code == 422
         assert client.get("/api/consumption?days=abc").status_code == 422
         assert client.get("/api/inventory?facility_id=bad$id!").status_code == 422
+        assert client.post("/api/ai/ask", json={"question": "x" * 501}).status_code == 422
+        pending = client.get("/api/redistribution/proposals?status=PENDING_APPROVAL").json()
+        assert (
+            client.post(
+                f"/api/redistribution/proposals/{pending[0]['id']}/approve",
+                json={"approver_name": "   ", "reason": "ok"},
+            ).status_code
+            == 422
+        )
         assert client.get("/api/predictions/bad$id/MED-AMOX").status_code == 422
 
 

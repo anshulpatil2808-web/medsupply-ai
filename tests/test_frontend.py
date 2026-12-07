@@ -55,6 +55,8 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         assert "Anshul Patil" in html
         assert "suggestion-chip" in html
         assert "Critical stockout predictions" in html
+        assert '<span aria-hidden="true">→</span>' in html
+        assert '<span aria-hidden="true">↑</span>' in html
         assert "<strong>1. " not in html
         assert "<style" not in html.lower()
         assert 'style="' not in html.lower()
@@ -70,7 +72,9 @@ def test_frontend_routes_and_accessibility_landmarks() -> None:
         ):
             assert tab_name in html
 
-        assert client.get("/static/styles.css").status_code == 200
+        css_text = client.get("/static/styles.css").text
+        assert "filter: brightness" not in css_text
+        assert "font-size: var(--text-xs);" in css_text
         assert client.get("/static/app.js").status_code == 200
 
         static_total_bytes = sum(
@@ -92,6 +96,8 @@ def test_frontend_js_has_no_unsafe_dom_sinks() -> None:
     assert "fmtInr" in js_text
     assert "Forecast error (WAPE)" in js_text
     assert 'MEDIUM: "MED"' in js_text
+    assert "trapDrawerFocus" in js_text
+    assert '"aria-describedby", "heatmap-tooltip"' in js_text
 
     static_bytes = sum(p.stat().st_size for p in (ROOT_DIR / "static").iterdir() if p.is_file())
     assert static_bytes < 300 * 1024

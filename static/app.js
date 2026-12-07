@@ -311,14 +311,36 @@ function wireThemeAndSidebar() {
     backdrop.addEventListener("click", closeMobileNav);
   }
   document.addEventListener("keydown", (event) => {
+    const drawer = document.getElementById("pair-drawer");
     if (event.key === "Escape") {
       closeMobileNav();
-      const drawer = document.getElementById("pair-drawer");
       if (drawer && !drawer.hidden) {
         closePairDrawer();
       }
+      return;
+    }
+    if (event.key === "Tab" && drawer && !drawer.hidden) {
+      trapDrawerFocus(event, drawer);
     }
   });
+}
+
+function trapDrawerFocus(event, drawer) {
+  const focusable = Array.from(
+    drawer.querySelectorAll(
+      'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.getClientRects().length > 0);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 /* ---------- TABS (Keyboard + ARIA) ---------- */
@@ -663,6 +685,11 @@ async function runBriefAnalysisWalkthrough() {
 function showHeatmapTooltip(targetBtn, item) {
   const tip = document.getElementById("heatmap-tooltip");
   if (!tip || !item) return;
+  if (appState.activeTooltipTrigger && appState.activeTooltipTrigger !== targetBtn) {
+    appState.activeTooltipTrigger.removeAttribute("aria-describedby");
+  }
+  appState.activeTooltipTrigger = targetBtn;
+  targetBtn.setAttribute("aria-describedby", "heatmap-tooltip");
   clearNode(tip);
 
   const title = document.createElement("strong");
@@ -687,6 +714,10 @@ function showHeatmapTooltip(targetBtn, item) {
 }
 
 function hideHeatmapTooltip() {
+  if (appState.activeTooltipTrigger) {
+    appState.activeTooltipTrigger.removeAttribute("aria-describedby");
+    appState.activeTooltipTrigger = null;
+  }
   const tip = document.getElementById("heatmap-tooltip");
   if (tip) tip.hidden = true;
 }
@@ -1843,14 +1874,15 @@ async function refreshAllData() {
   }
   updateLastUpdatedBadge();
 
-  populateSelect(document.getElementById("filter-stockout-facility"), facilities, (f) => `${f.id} — ${f.name}`, "All facilities");
-  populateSelect(document.getElementById("filter-stockout-medicine"), medicines, (m) => `${m.id} — ${m.name}`, "All medicines");
-  populateSelect(document.getElementById("filter-expiry-facility"), facilities, (f) => `${f.id} — ${f.name}`, "All facilities");
-  populateSelect(document.getElementById("filter-expiry-medicine"), medicines, (m) => `${m.id} — ${m.name}`, "All medicines");
-  populateSelect(document.getElementById("filter-redist-facility"), facilities, (f) => `${f.id} — ${f.name}`, "All facilities");
-  populateSelect(document.getElementById("filter-redist-medicine"), medicines, (m) => `${m.id} — ${m.name}`, "All medicines");
-  populateSelect(document.getElementById("filter-proc-facility"), facilities, (f) => `${f.id} — ${f.name}`, "All facilities");
-  populateSelect(document.getElementById("filter-proc-medicine"), medicines, (m) => `${m.id} — ${m.name}`, "All medicines");
+  [
+    ["filter-stockout-facility", "filter-stockout-medicine"],
+    ["filter-expiry-facility", "filter-expiry-medicine"],
+    ["filter-redist-facility", "filter-redist-medicine"],
+    ["filter-proc-facility", "filter-proc-medicine"],
+  ].forEach(([facSelectId, medSelectId]) => {
+    populateSelect(document.getElementById(facSelectId), facilities, (f) => `${f.id} — ${f.name}`, "All facilities");
+    populateSelect(document.getElementById(medSelectId), medicines, (m) => `${m.id} — ${m.name}`, "All medicines");
+  });
 
   renderOverviewKpis();
   renderBriefMatrix();
@@ -1914,44 +1946,17 @@ function renderAboutTab() {
 }
 
 function wireFilterControls() {
-  [
-    "filter-stockout-facility",
-    "filter-stockout-medicine",
-    "filter-stockout-status",
-    "filter-stockout-search",
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("input", renderStockoutsTable);
-  });
-
-  [
-    "filter-expiry-facility",
-    "filter-expiry-medicine",
-    "filter-expiry-risk",
-    "filter-expiry-search",
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("input", renderExpiryTab);
-  });
-
-  [
-    "filter-redist-facility",
-    "filter-redist-medicine",
-    "filter-redist-status",
-    "filter-redist-search",
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("input", renderRedistributionTab);
-  });
-
-  [
-    "filter-proc-facility",
-    "filter-proc-medicine",
-    "filter-proc-priority",
-    "filter-proc-search",
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("input", renderProcurementTab);
+  const filterGroups = [
+    [["filter-stockout-facility", "filter-stockout-medicine", "filter-stockout-status", "filter-stockout-search"], renderStockoutsTable],
+    [["filter-expiry-facility", "filter-expiry-medicine", "filter-expiry-risk", "filter-expiry-search"], renderExpiryTab],
+    [["filter-redist-facility", "filter-redist-medicine", "filter-redist-status", "filter-redist-search"], renderRedistributionTab],
+    [["filter-proc-facility", "filter-proc-medicine", "filter-proc-priority", "filter-proc-search"], renderProcurementTab],
+  ];
+  filterGroups.forEach(([ids, handler]) => {
+    ids.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", handler);
+    });
   });
 }
 
@@ -2204,12 +2209,14 @@ async function initApp() {
     const simFacSel = document.getElementById("sim-facility");
     const simMedSel = document.getElementById("sim-medicine");
 
-    populateSelect(stockFacSel, appState.facilities, (f) => `${f.id} — ${f.name}`);
-    populateSelect(stockMedSel, appState.medicines, (m) => `${m.id} — ${m.name}`);
-    populateSelect(aiFacSel, appState.facilities, (f) => `${f.id} — ${f.name}`);
-    populateSelect(aiMedSel, appState.medicines, (m) => `${m.id} — ${m.name}`);
-    populateSelect(simFacSel, appState.facilities, (f) => `${f.id} — ${f.name}`);
-    populateSelect(simMedSel, appState.medicines, (m) => `${m.id} — ${m.name}`);
+    [
+      [stockFacSel, stockMedSel],
+      [aiFacSel, aiMedSel],
+      [simFacSel, simMedSel],
+    ].forEach(([facEl, medEl]) => {
+      populateSelect(facEl, appState.facilities, (f) => `${f.id} — ${f.name}`);
+      populateSelect(medEl, appState.medicines, (m) => `${m.id} — ${m.name}`);
+    });
 
     stockFacSel.addEventListener("change", () =>
       loadStockoutDetailChart(stockFacSel.value, stockMedSel.value)

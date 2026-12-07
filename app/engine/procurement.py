@@ -16,11 +16,13 @@ from app.models import (
     ConsolidatedFacilityLine,
     ConsolidatedPurchaseOrder,
     CriticalityLevel,
+    DemandForecast,
     Facility,
     Medicine,
     ProcurementPriority,
     ProcurementRecommendation,
     ProcurementResponse,
+    StockoutPrediction,
 )
 
 if TYPE_CHECKING:
@@ -98,6 +100,43 @@ def _determine_priority(
     return "HIGH" if (stockout_status == "WARNING" or criticality == "A") else "NORMAL"
 
 
+def _compute_order_by_date(
+    stockout: StockoutPrediction,
+    effective_position: int,
+    avg_daily_forecast: float,
+    lead_time_days: int,
+    ref_date: date,
+) -> date:
+    """Compute latest PO placement date to avoid hitting safety-stock breach."""
+    if stockout.stockout_date is not None:
+        return stockout.stockout_date - timedelta(days=lead_time_days)
+    cover_days = int(math.floor(effective_position / avg_daily_forecast)) if avg_daily_forecast > 0.0 else 30
+    return ref_date + timedelta(days=cover_days - lead_time_days)
+
+
+def _compute_pair_procurement_inputs(
+    store: SupplyStore,
+    fac: Facility,
+    med: Medicine,
+) -> tuple[int, int, int, DemandForecast, StockoutPrediction, int]:
+    """Load stock position, forecast, stockout projection, and FEFO expiry loss for one pair."""
+    hist = store.get_consumption(facility_id=fac.id, medicine_id=med.id)
+    lots = store.get_inventory(facility_id=fac.id, medicine_id=med.id)
+    all_orders = store.get_in_transit_orders(facility_id=fac.id, medicine_id=med.id)
+
+    supplier_in_transit = sum(o.qty for o in all_orders if not o.po_id.startswith("XFER-"))
+    approved_transfers = sum(o.qty for o in all_orders if o.po_id.startswith("XFER-"))
+    stock_on_hand = sum(b.qty for b in lots)
+    fc = store.get_forecast(fac.id, med.id) or forecast_demand(hist, horizon_days=30)
+    so = predict_stockout(
+        stock_on_hand=stock_on_hand, in_transit=all_orders, forecast=fc,
+        lead_time_days=med.lead_time_days, facility_id=fac.id, facility_name=fac.name,
+        medicine_id=med.id, medicine_name=med.name,
+    )
+    expiring_unconsumed = sum(w for _, w in simulate_fefo_batches(lots, fc).values())
+    return stock_on_hand, supplier_in_transit, approved_transfers, fc, so, expiring_unconsumed
+
+
 def _evaluate_pair_procurement(
     *,
     store: SupplyStore,
@@ -108,24 +147,9 @@ def _evaluate_pair_procurement(
     rec_seq: int,
 ) -> ProcurementRecommendation | None:
     """Compute a fallback procurement recommendation for one facility-medicine pair."""
-    ref_date = store.dataset.reference_date
-    hist = store.get_consumption(facility_id=fac.id, medicine_id=med.id)
-    lots = store.get_inventory(facility_id=fac.id, medicine_id=med.id)
-    all_orders = store.get_in_transit_orders(facility_id=fac.id, medicine_id=med.id)
-
-    supplier_in_transit = sum(o.qty for o in all_orders if not o.po_id.startswith("XFER-"))
-    approved_transfers = sum(o.qty for o in all_orders if o.po_id.startswith("XFER-"))
-    stock_on_hand = sum(b.qty for b in lots)
-
-    fc = store.get_forecast(fac.id, med.id)
-    if fc is None:
-        fc = forecast_demand(hist, horizon_days=30)
-    so = predict_stockout(
-        stock_on_hand=stock_on_hand, in_transit=all_orders, forecast=fc,
-        lead_time_days=med.lead_time_days, facility_id=fac.id, facility_name=fac.name,
-        medicine_id=med.id, medicine_name=med.name,
+    stock_on_hand, supplier_in_transit, approved_transfers, fc, so, expiring_unconsumed = (
+        _compute_pair_procurement_inputs(store, fac, med)
     )
-    expiring_unconsumed = sum(w for _, w in simulate_fefo_batches(lots, fc).values())
     safety_stock, reorder_point, target_stock, base_order_qty = compute_procurement_metrics(
         avg_daily_demand=fc.avg_daily_forecast, demand_std=fc.residual_std,
         lead_time_days=med.lead_time_days, criticality=med.criticality,
@@ -133,43 +157,24 @@ def _evaluate_pair_procurement(
         approved_transfers_qty=approved_transfers, expiring_unconsumed_qty=expiring_unconsumed,
         pack_size=med.pack_size, review_period_days=review_period_days,
     )
-
-    need_units = max(
-        0,
-        int(math.ceil(forecast_sum_over_days(fc, med.lead_time_days + 7) + safety_stock - stock_on_hand - supplier_in_transit - approved_transfers)),
-    )
-    if need_units > 0 and pending_redist >= need_units:
-        return None
-
+    need_units = max(0, int(math.ceil(forecast_sum_over_days(fc, med.lead_time_days + 7) + safety_stock - stock_on_hand - supplier_in_transit - approved_transfers)))
     effective_position = stock_on_hand + supplier_in_transit + approved_transfers + pending_redist - expiring_unconsumed
-    if effective_position > reorder_point and so.status == "OK":
-        return None
-
     residual_qty = max(0, base_order_qty - pending_redist)
-    if residual_qty <= 0:
+    if (need_units > 0 and pending_redist >= need_units) or (effective_position > reorder_point and so.status == "OK") or residual_qty <= 0:
         return None
+
     order_qty = int(math.ceil(residual_qty / med.pack_size) * med.pack_size)
-
-    if so.stockout_date is not None:
-        order_by_date = so.stockout_date - timedelta(days=med.lead_time_days)
-    else:
-        cover_days = int(math.floor(effective_position / fc.avg_daily_forecast)) if fc.avg_daily_forecast > 0.0 else 30
-        order_by_date = ref_date + timedelta(days=cover_days - med.lead_time_days)
-
+    ref_date = store.dataset.reference_date
+    order_by_date = _compute_order_by_date(so, effective_position, fc.avg_daily_forecast, med.lead_time_days, ref_date)
     return ProcurementRecommendation(
-        id=f"PROC-{rec_seq:03d}", facility_id=fac.id, facility_name=fac.name,
-        medicine_id=med.id, medicine_name=med.name, supplier_name=get_supplier_for_medicine(med),
-        unit=med.unit, pack_size=med.pack_size, avg_daily_demand=fc.avg_daily_forecast,
-        demand_std=fc.residual_std, service_level_z=SERVICE_LEVEL_Z[med.criticality],
+        id=f"PROC-{rec_seq:03d}", facility_id=fac.id, facility_name=fac.name, medicine_id=med.id, medicine_name=med.name,
+        supplier_name=get_supplier_for_medicine(med), unit=med.unit, pack_size=med.pack_size,
+        avg_daily_demand=fc.avg_daily_forecast, demand_std=fc.residual_std, service_level_z=SERVICE_LEVEL_Z[med.criticality],
         safety_stock=safety_stock, reorder_point=reorder_point, target_stock=target_stock,
-        stock_on_hand=stock_on_hand, in_transit_qty=supplier_in_transit,
-        approved_transfers_qty=approved_transfers, pending_redistribution_qty=pending_redist,
-        expiring_unconsumed_qty=expiring_unconsumed, order_qty=order_qty,
-        estimated_cost=round(order_qty * med.unit_cost, 2), order_by_date=order_by_date,
-        priority=_determine_priority(
-            stockout_status=so.status, order_by_date=order_by_date,
-            reference_date=ref_date, criticality=med.criticality,
-        ),
+        stock_on_hand=stock_on_hand, in_transit_qty=supplier_in_transit, approved_transfers_qty=approved_transfers,
+        pending_redistribution_qty=pending_redist, expiring_unconsumed_qty=expiring_unconsumed,
+        order_qty=order_qty, estimated_cost=round(order_qty * med.unit_cost, 2), order_by_date=order_by_date,
+        priority=_determine_priority(stockout_status=so.status, order_by_date=order_by_date, reference_date=ref_date, criticality=med.criticality),
     )
 
 

@@ -12,6 +12,7 @@ def test_dockerfile_production_hardening() -> None:
     dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.11-slim" in dockerfile
     assert "USER appuser" in dockerfile
+    assert "HEALTHCHECK" in dockerfile
     assert "uvicorn app.main:app" in dockerfile
     assert "${PORT:-8080}" in dockerfile
     assert "COPY static ./static" in dockerfile

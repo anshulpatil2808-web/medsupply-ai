@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from app.data.generator import SyntheticDataset, generate_synthetic_dataset
 from app.engine.forecast import detect_anomalies, forecast_demand
@@ -44,42 +45,44 @@ class SupplyStore:
         """Initialize indexed lookups, precompute forecasts, and generate proposals."""
         self.seed = seed
         self.dataset = dataset
-        self._facility_by_id: dict[str, Facility] = {
-            f.id: f for f in dataset.facilities
-        }
-        self._medicine_by_id: dict[str, Medicine] = {
-            m.id: m for m in dataset.medicines
-        }
+        self._facility_by_id: dict[str, Facility] = {f.id: f for f in dataset.facilities}
+        self._medicine_by_id: dict[str, Medicine] = {m.id: m for m in dataset.medicines}
         self._distance_by_pair: dict[tuple[str, str], FacilityDistance] = {
             (d.from_facility_id, d.to_facility_id): d for d in dataset.distance_matrix
         }
-
-        # Pre-index consumption by (facility_id, medicine_id) sorted by date
-        self._consumption_by_pair: dict[tuple[str, str], list[DailyConsumption]] = defaultdict(list)
-        for rec in dataset.consumption_history:
-            self._consumption_by_pair[(rec.facility_id, rec.medicine_id)].append(rec)
-        for key in self._consumption_by_pair:
-            self._consumption_by_pair[key].sort(key=lambda r: r.date)
-
-        # Precompute static 30-day Holt forecasts and anomaly flags once at startup
+        self._consumption_by_pair = self._index_consumption(dataset.consumption_history)
         self._forecasts_cache: dict[tuple[str, str], DemandForecast] = {}
         self._anomalies_cache: dict[tuple[str, str], list[AnomalyPoint]] = {}
-        for fac in dataset.facilities:
-            for med in dataset.medicines:
-                key = (fac.id, med.id)
-                hist = self._consumption_by_pair.get(key, [])
-                self._forecasts_cache[key] = forecast_demand(hist, horizon_days=30)
-                self._anomalies_cache[key] = detect_anomalies(hist)
+        self._precompute_baseline_analytics()
 
-        # Dynamic engine result caches (invalidated on transfer approval)
         self._stockouts_cache: list[StockoutPrediction] | None = None
         self._detail_cache: dict[tuple[str, str], FacilityMedicinePrediction] = {}
         self._expiry_cache: ExpiryRisksResponse | None = None
         self._procurement_cache: ProcurementResponse | None = None
         self._risk_overview_cache: RiskOverviewResponse | None = None
-
         self._audit_log: list[AuditLogEntry] = []
         self._proposals: list[RedistributionProposal] = generate_redistribution_proposals(self)
+
+    @staticmethod
+    def _index_consumption(
+        history: list[DailyConsumption],
+    ) -> dict[tuple[str, str], list[DailyConsumption]]:
+        """Group daily consumption records by `(facility_id, medicine_id)` in date order."""
+        indexed: dict[tuple[str, str], list[DailyConsumption]] = defaultdict(list)
+        for rec in history:
+            indexed[(rec.facility_id, rec.medicine_id)].append(rec)
+        for pair_records in indexed.values():
+            pair_records.sort(key=lambda r: r.date)
+        return indexed
+
+    def _precompute_baseline_analytics(self) -> None:
+        """Precompute 30-day Holt forecasts and z-score anomalies once at startup."""
+        for fac in self.dataset.facilities:
+            for med in self.dataset.medicines:
+                key = (fac.id, med.id)
+                hist = self._consumption_by_pair.get(key, [])
+                self._forecasts_cache[key] = forecast_demand(hist, horizon_days=30)
+                self._anomalies_cache[key] = detect_anomalies(hist)
 
     def invalidate_caches(self) -> None:
         """Invalidate dynamic engine caches when inventory or transfer state changes."""
@@ -175,10 +178,8 @@ class SupplyStore:
             records = [r for r in records if r.medicine_id == medicine_id]
 
         if days is not None and records:
-            unique_dates = sorted({r.date for r in records})
-            cutoff_dates = set(unique_dates[-days:])
+            cutoff_dates = set(sorted({r.date for r in records})[-days:])
             records = [r for r in records if r.date in cutoff_dates]
-
         return list(records)
 
     def get_distance_matrix(self) -> list[FacilityDistance]:
@@ -206,36 +207,18 @@ class SupplyStore:
         """Return a redistribution proposal by ID, or None."""
         return next((p for p in self._proposals if p.id == proposal_id), None)
 
-    def approve_proposal(
-        self,
-        proposal_id: str,
-        decision: ProposalDecisionRequest,
-    ) -> RedistributionProposal:
-        """Approve a proposal, update projected stock, invalidate caches, and log audit."""
-        idx = next(
-            (i for i, p in enumerate(self._proposals) if p.id == proposal_id),
-            None,
-        )
+    def _locate_pending_proposal(self, proposal_id: str) -> tuple[int, RedistributionProposal]:
+        """Look up a proposal by ID and assert it is still awaiting review."""
+        idx = next((i for i, p in enumerate(self._proposals) if p.id == proposal_id), None)
         if idx is None:
             raise ProposalNotFoundError(f"Unknown proposal '{proposal_id}'.")
-
         proposal = self._proposals[idx]
         if proposal.status != "PENDING_APPROVAL":
-            raise ProposalAlreadyReviewedError(
-                f"Proposal '{proposal_id}' is already {proposal.status}."
-            )
+            raise ProposalAlreadyReviewedError(f"Proposal '{proposal_id}' is already {proposal.status}.")
+        return idx, proposal
 
-        now = datetime.now(timezone.utc)
-        updated = proposal.model_copy(
-            update={
-                "status": "APPROVED",
-                "reviewed_by": decision.approver_name,
-                "review_reason": decision.reason,
-                "reviewed_at": now,
-            }
-        )
-        self._proposals[idx] = updated
-
+    def _deduct_approved_batches(self, proposal: RedistributionProposal) -> None:
+        """Deduct transferred units FEFO from the donor batches listed on `proposal`."""
         qty_remaining = proposal.qty
         batch_set = set(proposal.batch_ids)
         for b_idx, batch in enumerate(self.dataset.batches):
@@ -243,11 +226,11 @@ class SupplyStore:
                 break
             if batch.batch_id in batch_set and batch.facility_id == proposal.from_facility_id:
                 taken = min(qty_remaining, batch.qty)
-                self.dataset.batches[b_idx] = batch.model_copy(
-                    update={"qty": batch.qty - taken}
-                )
+                self.dataset.batches[b_idx] = batch.model_copy(update={"qty": batch.qty - taken})
                 qty_remaining -= taken
 
+    def _append_transfer_in_transit(self, proposal: RedistributionProposal) -> None:
+        """Add the approved inter-facility transfer to scheduled in-transit deliveries."""
         ref_date = self.dataset.reference_date
         self.dataset.in_transit_orders.append(
             InTransitOrder(
@@ -262,21 +245,57 @@ class SupplyStore:
             )
         )
 
+    def _finalize_proposal_review(
+        self,
+        *,
+        idx: int,
+        proposal: RedistributionProposal,
+        new_status: ProposalStatus,
+        action: Literal["APPROVED", "REJECTED"],
+        decision: ProposalDecisionRequest,
+        now: datetime,
+    ) -> RedistributionProposal:
+        """Persist updated proposal status, write audit log entry, and clear caches."""
+        updated = proposal.model_copy(
+            update={
+                "status": new_status,
+                "reviewed_by": decision.approver_name,
+                "review_reason": decision.reason,
+                "reviewed_at": now,
+            }
+        )
+        self._proposals[idx] = updated
+        verb = "Approved" if action == "APPROVED" else "Rejected"
         self._audit_log.append(
             AuditLogEntry(
                 timestamp=now,
                 proposal_id=proposal.id,
-                action="APPROVED",
+                action=action,
                 approver_name=decision.approver_name,
                 reason=decision.reason,
                 details=(
-                    f"Approved {proposal.qty} units of {proposal.medicine_name} from "
+                    f"{verb} {proposal.qty} units of {proposal.medicine_name} from "
                     f"{proposal.from_facility_id} to {proposal.to_facility_id}."
                 ),
             )
         )
         self.invalidate_caches()
         return updated
+
+    def approve_proposal(
+        self,
+        proposal_id: str,
+        decision: ProposalDecisionRequest,
+    ) -> RedistributionProposal:
+        """Approve a proposal, update projected stock, invalidate caches, and log audit."""
+        idx, proposal = self._locate_pending_proposal(proposal_id)
+        now = datetime.now(timezone.utc)
+        self._deduct_approved_batches(proposal)
+        self._append_transfer_in_transit(proposal)
+        return self._finalize_proposal_review(
+            idx=idx, proposal=proposal, new_status="APPROVED",
+            action="APPROVED", decision=decision, now=now,
+        )
 
     def reject_proposal(
         self,
@@ -284,45 +303,12 @@ class SupplyStore:
         decision: ProposalDecisionRequest,
     ) -> RedistributionProposal:
         """Reject a pending proposal, invalidate procurement cache, and record audit."""
-        idx = next(
-            (i for i, p in enumerate(self._proposals) if p.id == proposal_id),
-            None,
-        )
-        if idx is None:
-            raise ProposalNotFoundError(f"Unknown proposal '{proposal_id}'.")
-
-        proposal = self._proposals[idx]
-        if proposal.status != "PENDING_APPROVAL":
-            raise ProposalAlreadyReviewedError(
-                f"Proposal '{proposal_id}' is already {proposal.status}."
-            )
-
+        idx, proposal = self._locate_pending_proposal(proposal_id)
         now = datetime.now(timezone.utc)
-        updated = proposal.model_copy(
-            update={
-                "status": "REJECTED",
-                "reviewed_by": decision.approver_name,
-                "review_reason": decision.reason,
-                "reviewed_at": now,
-            }
+        return self._finalize_proposal_review(
+            idx=idx, proposal=proposal, new_status="REJECTED",
+            action="REJECTED", decision=decision, now=now,
         )
-        self._proposals[idx] = updated
-
-        self._audit_log.append(
-            AuditLogEntry(
-                timestamp=now,
-                proposal_id=proposal.id,
-                action="REJECTED",
-                approver_name=decision.approver_name,
-                reason=decision.reason,
-                details=(
-                    f"Rejected {proposal.qty} units of {proposal.medicine_name} from "
-                    f"{proposal.from_facility_id} to {proposal.to_facility_id}."
-                ),
-            )
-        )
-        self.invalidate_caches()
-        return updated
 
     def get_audit_log(self) -> list[AuditLogEntry]:
         """Return the chronological in-memory audit log of proposal reviews."""
